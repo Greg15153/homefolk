@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "playwright test"
+    "test": "playwright test",
+    "icons": "node scripts/generate-icons.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

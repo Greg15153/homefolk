@@ -81,4 +81,6 @@ npm test
 
 API tests run against a real in-memory SQLite database. The frontend suite runs axe-core accessibility checks against the planner, history, board, workouts, members page and dialogs in Chromium using mocked API responses. Automated checks catch many WCAG issues but do not replace keyboard, screen-reader, and visual contrast review.
 
+The portal is an installable PWA: browsers offer **Install app** (also in the appearance menu), and on phones use *Add to Home Screen* (HTTPS required). A small service worker caches the app shell and static assets so the installed app opens instantly and shows a clear offline message; API data is never cached. Regenerate the icons from `apps/web/public/icon.svg` with `npm --prefix apps/web run icons`.
+
 The frontend is built with [Lit](https://lit.dev) web components and TypeScript. The API (Fastify + SQLite) serves both the JSON API and the built web app, so production is a single container.

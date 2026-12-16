@@ -295,6 +295,7 @@ h1 span { color: #55785b; }
 .appearance-popover { position: absolute; bottom: calc(100% + 8px); left: 0; width: 190px; padding: 13px; border: 1px solid #e3e8df; border-radius: 10px; background: #fff; box-shadow: 0 8px 26px #1b302c25; }
 .appearance-popover label { display: block; margin-bottom: 7px; color: #4f5f54; font-size: 11px; font-weight: 600; }
 .appearance-select { width: 100%; min-height: 36px; padding: 0 8px; border: 1px solid #78887c; border-radius: 7px; background: #fff; color: #384b40; font-size: 12px; }
+.install-app { width: 100%; min-height: 36px; margin-top: 10px; font-size: 12px; }
 .day-column { min-width: 0; display: flex; flex-direction: column; min-height: 393px; border: 1px solid #e7eae4; border-radius: 10px; background: #fff; overflow: hidden; }
 .day-column.is-today { border-color: #a4c0a6; box-shadow: 0 0 0 1px #a4c0a633; }
 .day-heading { height: 53px; display: flex; justify-content: center; align-items: center; gap: 7px; border-bottom: 1px solid #edf0ea; background: #fcfcfa; }

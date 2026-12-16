@@ -3,6 +3,8 @@ import { basename, join, relative, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
+// The service worker and manifest must always be revalidated so updates reach installed apps.
+const revalidatedFiles = new Set(['index.html', 'sw.js', 'manifest.webmanifest']);
 const reservedPrefixes = ['/api', '/auth', '/health', '/assets'];
 
 function isReserved(path: string): boolean {
@@ -27,7 +29,7 @@ export async function registerWebApp(app: FastifyInstance, webDist: string): Pro
         const name = relative(webDist, filePath);
         const cacheControl = name.startsWith(`assets${sep}`)
           ? 'public, max-age=31536000, immutable'
-          : basename(filePath) === 'index.html' ? 'no-cache' : 'public, max-age=3600';
+          : revalidatedFiles.has(basename(filePath)) ? 'no-cache' : 'public, max-age=3600';
         void response.header('cache-control', cacheControl);
       },
     });

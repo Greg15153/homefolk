@@ -254,6 +254,8 @@ class PortalStore extends EventTarget {
       ? this.systemThemeQuery.matches ? 'dark' : 'light'
       : this.themePreference;
     document.documentElement.dataset.theme = effectiveTheme;
+    const background = getComputedStyle(document.documentElement).getPropertyValue('--app-background').trim();
+    if (background) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background);
   }
 
   private themeKey(): string {

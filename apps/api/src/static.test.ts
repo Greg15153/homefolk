@@ -9,6 +9,8 @@ function webDist(): string {
   mkdirSync(join(dir, 'assets'));
   writeFileSync(join(dir, 'index.html'), '<!doctype html><title>Portal</title>');
   writeFileSync(join(dir, 'assets', 'app-abc123.js'), 'console.log(1)');
+  writeFileSync(join(dir, 'sw.js'), 'self.skipWaiting()');
+  writeFileSync(join(dir, 'manifest.webmanifest'), '{"name":"Portal"}');
   writeFileSync(join(dir, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   return dir;
 }
@@ -31,6 +33,16 @@ test('serves the built web app with cache headers and an SPA fallback', async ()
     const icon = await t.app.inject({ method: 'GET', url: '/favicon.svg' });
     assert.equal(icon.statusCode, 200);
     assert.equal(icon.headers['cache-control'], 'public, max-age=3600');
+
+    const worker = await t.app.inject({ method: 'GET', url: '/sw.js' });
+    assert.equal(worker.statusCode, 200);
+    assert.equal(worker.headers['cache-control'], 'no-cache');
+    assert.match(String(worker.headers['content-type']), /javascript/);
+
+    const manifest = await t.app.inject({ method: 'GET', url: '/manifest.webmanifest' });
+    assert.equal(manifest.statusCode, 200);
+    assert.equal(manifest.headers['cache-control'], 'no-cache');
+    assert.match(String(manifest.headers['content-type']), /manifest\+json/);
 
     const deepLink = await t.app.inject({ method: 'GET', url: '/meals/planner?week=1', headers: { accept: 'text/html,application/xhtml+xml' } });
     assert.equal(deepLink.statusCode, 200);
