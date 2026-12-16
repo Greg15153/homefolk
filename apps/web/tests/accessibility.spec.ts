@@ -347,6 +347,30 @@ test.beforeEach(async ({ page }) => {
         choreNextDueDate: dueDate,
       }];
       await route.fulfill({ status: 201, json: { id: 'task-chore-1', choreId: 'chore-1' } });
+    } else if (path === '/api/household/chores/chore-1' && route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as {
+        title: string; description: string; cadence: 'daily' | 'weekly'; weekday: number | null;
+        nextDueDate: string; assignedToMemberId: string | null;
+      };
+      const assignee = body.assignedToMemberId
+        ? household.household.members.find((member) => member.id === body.assignedToMemberId)
+        : undefined;
+      const changes = {
+        title: body.title,
+        description: body.description,
+        cadence: body.cadence,
+        weekday: body.weekday,
+        assignedToMemberId: body.assignedToMemberId,
+        assignedToDisplayName: assignee?.displayName ?? null,
+      };
+      chores = chores.map((chore) => chore.id === 'chore-1' ? { ...chore, ...changes, nextDueDate: body.nextDueDate } : chore);
+      tasks = tasks.map((task) => task.choreId === 'chore-1'
+        ? {
+          ...task, ...changes, dueDate: body.nextDueDate, choreCadence: body.cadence, choreWeekday: body.weekday,
+          choreNextDueDate: body.nextDueDate,
+        }
+        : task);
+      await route.fulfill({ status: 204 });
     } else if (path === '/api/household/chores/chore-1' && route.request().method() === 'PATCH') {
       const { active } = route.request().postDataJSON() as { active: boolean };
       chores = chores.map((chore) => chore.id === 'chore-1' ? { ...chore, isActive: active } : chore);
@@ -1016,6 +1040,35 @@ test('weekly chores are managed separately from their board occurrences', async 
   await expect(chore).toContainText('Every Thursday');
   await expect(chore).toContainText('Next due');
   await expectAccessible(page);
+
+  await chore.locator('.chore-edit').click();
+  await expect(page.locator('.task-dialog')).toBeVisible();
+  await expect(page.locator('.task-dialog h2')).toHaveText('Edit recurring chore');
+  await expect(page.locator('[name="title"]')).toHaveValue('Clean the kitchen');
+  await expect(page.locator('[name="cadence"]')).toHaveValue('weekly');
+  await expect(page.locator('[name="weekday"]')).toHaveValue('4');
+  await expect(page.locator('[name="startDate"]')).toHaveValue('2025-01-02');
+  await expect(page.locator('[name="createdByMemberId"]')).toHaveCount(0);
+  await expectAccessible(page);
+  const editRequest = page.waitForRequest((candidate) =>
+    candidate.url().endsWith('/api/household/chores/chore-1') && candidate.method() === 'PUT');
+  await page.locator('[name="title"]').fill('Deep clean the kitchen');
+  await page.locator('[name="cadence"]').selectOption('daily');
+  await page.locator('[name="assignedToMemberId"]').selectOption('member-2');
+  await page.locator('.submit-task').click();
+  expect((await editRequest).postDataJSON()).toEqual({
+    title: 'Deep clean the kitchen',
+    description: '',
+    cadence: 'daily',
+    weekday: null,
+    nextDueDate: '2025-01-02',
+    assignedToMemberId: 'member-2',
+  });
+  await expect(page.locator('.task-dialog')).not.toBeVisible();
+  const edited = page.locator('.chore-schedule-card').filter({ hasText: 'Deep clean the kitchen' });
+  await expect(edited).toContainText('Every day');
+  await expect(edited).toContainText('Sam');
+
   await chore.locator('.chore-toggle').click();
   await expect(chore).toContainText('Paused');
   await expect(chore.locator('.chore-toggle')).toHaveText('Resume');

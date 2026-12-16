@@ -82,6 +82,15 @@ export const createChoreInput = z.object({
   assignedToMemberId: z.string().min(1).nullable().default(null),
 });
 
+export const updateChoreInput = z.object({
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(2000).default(''),
+  cadence: z.enum(['daily', 'weekly']),
+  weekday: z.number().int().min(0).max(6).nullable().default(null),
+  nextDueDate: z.string().refine(isCalendarDate, 'Next due date must be a real calendar date.'),
+  assignedToMemberId: z.string().min(1).nullable().default(null),
+});
+
 export const choreActiveInput = z.object({ active: z.boolean() });
 
 export const calorieTargetInput = z.object({

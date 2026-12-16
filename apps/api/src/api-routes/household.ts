@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { advanceChore, createChore, householdContainsMembers, setChoreActive } from '../chores.js';
+import { advanceChore, createChore, householdContainsMembers, setChoreActive, updateChore } from '../chores.js';
 import { requireAuth, householdToday } from '../context.js';
 import { all, get, nowIso, run, transaction, type Db } from '../db.js';
 import { HttpError } from '../errors.js';
@@ -13,6 +13,7 @@ import {
   idParams,
   taskArchiveInput,
   taskStatusInput,
+  updateChoreInput,
   updateTaskInput,
 } from '../schemas.js';
 
@@ -202,6 +203,25 @@ export function registerHouseholdRoutes(app: FastifyInstance, db: Db): void {
     );
     if (createdOccurrence) createdTasks.add(1, { source: 'chore' });
     updatedChores.add(1, { action: parsed.data.active ? 'resumed' : 'paused' });
+    return reply.code(204).send();
+  });
+
+  app.put('/api/household/chores/:id', async (request, reply) => {
+    const { householdId } = requireAuth(request);
+    const params = idParams.safeParse(request.params);
+    const parsed = updateChoreInput.safeParse(request.body);
+    if (!params.success || !parsed.success) {
+      return reply.code(400).send({ error: parsed.success ? 'Choose a valid chore.' : parsed.error.issues[0]?.message ?? 'Invalid chore.' });
+    }
+    const chore = parsed.data;
+    if ((chore.cadence === 'weekly' && chore.weekday === null)
+      || (chore.cadence === 'daily' && chore.weekday !== null)) {
+      return reply.code(400).send({ error: 'Choose a weekday only for weekly chores.' });
+    }
+    if (chore.assignedToMemberId) ensureHouseholdMembers(db, [chore.assignedToMemberId], householdId);
+
+    updateChore(db, params.data.id, householdId, chore);
+    updatedChores.add(1, { action: 'edited' });
     return reply.code(204).send();
   });
 

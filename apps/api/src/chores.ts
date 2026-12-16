@@ -151,3 +151,72 @@ export function setChoreActive(
     return { createdOccurrence: false };
   });
 }
+
+export interface ChoreChanges {
+  title: string;
+  description: string;
+  cadence: ChoreCadence;
+  weekday: number | null;
+  nextDueDate: string;
+  assignedToMemberId: string | null;
+}
+
+/**
+ * Edits a chore schedule. The open occurrence (not done, not archived) follows the new details and
+ * due date; finished occurrences stay as they were. A weekly due date snaps forward to the weekday.
+ */
+export function updateChore(db: Db, choreId: string, householdId: string, changes: ChoreChanges): void {
+  transaction(db, () => {
+    const chore = get<{ nextDueDate: string }>(
+      db,
+      'SELECT next_due_date AS nextDueDate FROM household_chores WHERE id = ? AND household_id = ?',
+      choreId,
+      householdId,
+    );
+    if (!chore) throw new HttpError(404, 'Chore not found.');
+
+    const nextDueDate = firstChoreDueDate(changes.nextDueDate, changes.cadence, changes.weekday);
+    if (nextDueDate !== chore.nextDueDate) {
+      const clash = get(
+        db,
+        'SELECT 1 AS found FROM household_tasks WHERE chore_id = ? AND due_date = ?',
+        choreId,
+        nextDueDate,
+      );
+      if (clash) throw new HttpError(409, 'A chore occurrence already exists on that date.');
+    }
+
+    const updatedAt = nowIso();
+    run(
+      db,
+      `UPDATE household_tasks
+       SET title = ?, description = ?, assigned_to_member_id = ?, due_date = ?, updated_at = ?
+       WHERE chore_id = ? AND household_id = ? AND due_date = ?
+         AND archived_at IS NULL AND status <> 'done'`,
+      changes.title,
+      changes.description,
+      changes.assignedToMemberId,
+      nextDueDate,
+      updatedAt,
+      choreId,
+      householdId,
+      chore.nextDueDate,
+    );
+    run(
+      db,
+      `UPDATE household_chores
+       SET title = ?, description = ?, cadence = ?, weekday = ?, next_due_date = ?,
+           assigned_to_member_id = ?, updated_at = ?
+       WHERE id = ? AND household_id = ?`,
+      changes.title,
+      changes.description,
+      changes.cadence,
+      changes.weekday,
+      nextDueDate,
+      changes.assignedToMemberId,
+      updatedAt,
+      choreId,
+      householdId,
+    );
+  });
+}

@@ -270,8 +270,8 @@ h1 span { color: #55785b; }
 .chore-schedule-state { padding: 3px 8px; border-radius: 12px; background: #f0eee9; color: #62685f; font-size: 10px; font-weight: 700; }
 .chore-schedule-state.is-active { background: #e8f1e7; color: #426448; }
 .chore-schedule-actions { display: flex; flex: 0 0 auto; gap: 6px; }
-.chore-toggle { min-height: 32px; padding: 3px 10px; border: 1px solid #8da78f; border-radius: 6px; background: #f3f7f1; color: #38533c; font-size: 11px; font-weight: 600; }
-.chore-toggle:hover { background: #e8f0e7; }
+.chore-toggle, .chore-edit { min-height: 32px; padding: 3px 10px; border: 1px solid #8da78f; border-radius: 6px; background: #f3f7f1; color: #38533c; font-size: 11px; font-weight: 600; }
+.chore-toggle:hover, .chore-edit:hover { background: #e8f0e7; }
 .chore-delete { min-height: 32px; padding: 3px 10px; border: 1px solid #d6b7b0; border-radius: 6px; background: #fff; color: #8b5147; font-size: 11px; font-weight: 600; }
 .chore-delete:hover { background: #fbf0ed; }
 .chore-schedule-card p { margin: 10px 0 0; color: #56665b; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -592,8 +592,8 @@ h1 span { color: #55785b; }
 :root[data-theme='dark'] :is(.topbar, .subnav) { border-bottom-color: var(--theme-border); }
 :root[data-theme='dark'] :is(.day-heading, .day-calories, .recipe-editor-section, .portion-fields, .chore-fields, .workout-day-fields, .workout-exercise-editor) { background: #222e27; }
 :root[data-theme='dark'] :is(input, select, textarea) { background: #17211b; }
-:root[data-theme='dark'] :is(.appearance-menu > summary, .appearance-select, .secondary, .icon-button, .today-button, .retry, .task-status, .chore-toggle) { background: var(--theme-surface-raised); }
-:root[data-theme='dark'] :is(.secondary:hover, .icon-button:hover, .today-button:hover, .retry:hover, .chore-toggle:hover) { background: #34443a; }
+:root[data-theme='dark'] :is(.appearance-menu > summary, .appearance-select, .secondary, .icon-button, .today-button, .retry, .task-status, .chore-toggle, .chore-edit) { background: var(--theme-surface-raised); }
+:root[data-theme='dark'] :is(.secondary:hover, .icon-button:hover, .today-button:hover, .retry:hover, .chore-toggle:hover, .chore-edit:hover) { background: #34443a; }
 :root[data-theme='dark'] .chore-delete { background: var(--theme-surface); }
 :root[data-theme='dark'] .chore-delete:hover { background: #3a2c2a; }
 :root[data-theme='dark'] .workout-delete { background: var(--theme-surface); color: #ffb6a8; }

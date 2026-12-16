@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { all, get } from './db.js';
-import { addDays, alex, createTestApp, sam, utcToday, type TestApp } from './test-support.js';
+import { addDays, alex, createTestApp, olive, sam, utcToday, type TestApp } from './test-support.js';
 
 interface Task {
   id: string;
@@ -173,5 +173,63 @@ test('weekly chores land on their weekday', async () => {
   });
   assert.equal(response.statusCode, 201);
   assert.equal((await chores(t))[0]?.nextDueDate, '2026-12-16');
+  await t.close();
+});
+
+test('editing a chore schedule updates its open task and keeps finished occurrences', async () => {
+  const t = await createTestApp();
+  const created = await createDailyChore(t);
+  await t.request(alex, { method: 'PATCH', url: `/api/household/tasks/${created.id}/status`, payload: { status: 'done' } });
+  const open = (await tasks(t)).find((task) => task.status === 'todo')!;
+  await t.request(alex, { method: 'PATCH', url: `/api/household/tasks/${open.id}/status`, payload: { status: 'in_progress' } });
+
+  const weekdayOf = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay();
+  const target = addDays(utcToday(), 10);
+  const response = await t.request(alex, {
+    method: 'PUT',
+    url: `/api/household/chores/${created.choreId}`,
+    payload: {
+      title: 'Vacuum', description: 'Whole house', cadence: 'weekly', weekday: weekdayOf(target),
+      nextDueDate: target, assignedToMemberId: null,
+    },
+  });
+  assert.equal(response.statusCode, 204);
+
+  const all = await tasks(t);
+  const edited = all.find((task) => task.id === open.id)!;
+  assert.deepEqual([edited.title, edited.dueDate, edited.status], ['Vacuum', target, 'in_progress']);
+  const finished = all.find((task) => task.id === created.id)!;
+  assert.deepEqual([finished.title, finished.dueDate, finished.status], ['Dishes', utcToday(), 'done']);
+  const [chore] = await chores(t);
+  assert.deepEqual([chore?.cadence, chore?.nextDueDate], ['weekly', target]);
+
+  const shifted = addDays(target, 1);
+  const snapped = await t.request(alex, {
+    method: 'PUT',
+    url: `/api/household/chores/${created.choreId}`,
+    payload: { title: 'Vacuum', cadence: 'weekly', weekday: weekdayOf(target), nextDueDate: shifted },
+  });
+  assert.equal(snapped.statusCode, 204);
+  assert.equal((await chores(t))[0]?.nextDueDate, addDays(target, 7), 'a weekly date snaps forward to its weekday');
+  await t.close();
+});
+
+test('editing a chore validates its input, household and date clashes', async () => {
+  const t = await createTestApp();
+  const created = await createDailyChore(t);
+  const url = `/api/household/chores/${created.choreId}`;
+  const valid = { title: 'Dishes', cadence: 'daily', weekday: null, nextDueDate: utcToday() };
+
+  assert.equal((await t.request(alex, { method: 'PUT', url, payload: { ...valid, title: '  ' } })).statusCode, 400);
+  assert.equal((await t.request(alex, { method: 'PUT', url, payload: { ...valid, cadence: 'weekly' } })).statusCode, 400);
+  assert.equal((await t.request(alex, { method: 'PUT', url, payload: { ...valid, weekday: 2 } })).statusCode, 400);
+  assert.equal((await t.request(alex, { method: 'PUT', url, payload: { ...valid, nextDueDate: '2025-02-30' } })).statusCode, 400);
+  assert.equal((await t.request(alex, { method: 'PUT', url, payload: { ...valid, assignedToMemberId: olive } })).statusCode, 400);
+  assert.equal((await t.request(alex, { method: 'PUT', url: '/api/household/chores/nope', payload: valid })).statusCode, 404);
+  assert.equal((await t.request(olive, { method: 'PUT', url, payload: valid })).statusCode, 404);
+
+  await t.request(alex, { method: 'PATCH', url: `/api/household/tasks/${created.id}/status`, payload: { status: 'done' } });
+  const clash = await t.request(alex, { method: 'PUT', url, payload: { ...valid, nextDueDate: utcToday() } });
+  assert.equal(clash.statusCode, 409, 'moving the next due date onto an existing occurrence is refused');
   await t.close();
 });
