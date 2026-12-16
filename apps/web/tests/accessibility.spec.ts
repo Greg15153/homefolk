@@ -148,6 +148,8 @@ test.beforeEach(async ({ page }) => {
   let workoutRoutines: MockWorkoutRoutine[] = household.workoutRoutines.map((routine) => ({ ...routine }));
   let todayWorkoutCompletions: string[] = [];
   let workoutCompletions: MockWorkoutCompletion[] = [];
+  let profileOverrides: Record<string, unknown> = {};
+  const profileWeightUnit = 'lb';
   await page.addInitScript(() => {
     class TestEventSource extends EventTarget {
       static latest: TestEventSource | null = null;
@@ -184,6 +186,15 @@ test.beforeEach(async ({ page }) => {
           csrfToken: null,
         },
       });
+    } else if (path === '/api/profile' && route.request().method() === 'GET') {
+      const memberId = route.request().headers()['x-dev-member-id'] ?? 'member-1';
+      const member = household.household.members.find((item) => item.id === memberId) ?? household.household.members[0]!;
+      await route.fulfill({
+        json: { ...member, email: null, role: 'member', defaultWeightUnit: profileWeightUnit, ...profileOverrides },
+      });
+    } else if (path === '/api/profile' && route.request().method() === 'PATCH') {
+      profileOverrides = { ...profileOverrides, ...(route.request().postDataJSON() as Record<string, unknown>) };
+      await route.fulfill({ status: 204 });
     } else if (path === '/api/members') {
       await route.fulfill({ json: household.household.members });
     } else if (path === '/api/meals' && route.request().method() === 'GET') {
@@ -1284,8 +1295,7 @@ test('members page shows roles without management controls for non-owners', asyn
   await expect(page.locator('.member-row')).toHaveCount(2);
   await expect(page.locator('.member-row').first().locator('.role-badge')).toHaveText('Owner');
   await expect(page.locator('.member-row').nth(1).locator('.role-badge')).toHaveText('Member');
-  await expect(page.locator('.member-remove, .member-role-select, .invite-form')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
+  await expect(page.locator('.member-remove, .member-role-select, .invite-form, .household-settings-form')).toHaveCount(0);
   await expect(page.locator('.main-nav a.active')).toHaveCount(0);
   await expectAccessible(page);
 });
@@ -1355,7 +1365,35 @@ test('owners manage members and invitations with confirmations', async ({ page }
   await page.locator('.confirm-accept').click();
   await removeRequest;
 
+  const settingsRequest = page.waitForRequest((request) => request.url().endsWith('/api/household') && request.method() === 'PATCH');
+  await page.locator('.household-settings-form [name="name"]').fill('The Smiths');
+  await page.locator('.household-settings-form [name="timeZone"]').fill('America/New_York');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  expect((await settingsRequest).postDataJSON()).toEqual({ name: 'The Smiths', timeZone: 'America/New_York' });
+
+  await page.locator('.profile-link').click();
+  await expect(page).toHaveURL(/#profile$/);
   await page.getByRole('button', { name: 'Sign out everywhere' }).click();
   await page.locator('.confirm-accept').click();
   await expect(page.getByRole('link', { name: 'Get started' })).toBeVisible();
+});
+
+test('members edit their own profile and the default workout unit follows it', async ({ page }) => {
+  await page.locator('.profile-link').click();
+  await expect(page).toHaveURL(/#profile$/);
+  await expect(page.locator('.profile-form [name="displayName"]')).toHaveValue('Alex');
+  await expect(page.locator('.profile-form [name="email"]')).toHaveAttribute('readonly', '');
+  await expectAccessible(page);
+
+  const saveRequest = page.waitForRequest((request) => request.url().endsWith('/api/profile') && request.method() === 'PATCH');
+  await page.locator('.profile-form [name="displayName"]').fill('  Alexandra ');
+  await page.locator('.profile-form [name="dailyCalorieTarget"]').fill('2300');
+  await page.locator('.profile-form [name="defaultWeightUnit"]').selectOption('kg');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  expect((await saveRequest).postDataJSON()).toEqual({ displayName: 'Alexandra', dailyCalorieTarget: 2300, defaultWeightUnit: 'kg' });
+  await expect(page.locator('.toast, [role="status"]').filter({ hasText: 'Profile saved.' })).toBeVisible();
+
+  await page.locator('.main-nav [data-page="workouts"]').click();
+  await page.locator('.add-workout').click();
+  await expect(page.locator('.workout-form [name="weightUnit"]')).toHaveValue('kg');
 });

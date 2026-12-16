@@ -113,6 +113,17 @@ export const workoutCompletionInput = z.object({
   date: z.string().refine(isCalendarDate, 'Workout date must be a real calendar date.'),
 });
 
+export const profileInput = z.object({
+  displayName: z.string().trim().min(1, 'Enter a display name.').max(120, 'Display names can be up to 120 characters.').optional(),
+  dailyCalorieTarget: calorieTargetInput.shape.dailyCalorieTarget.optional(),
+  defaultWeightUnit: z.enum(['lb', 'kg']).optional(),
+}).refine((value) => Object.values(value).some((field) => field !== undefined), 'Choose something to update.');
+
+export const householdSettingsInput = z.object({
+  name: z.string().trim().min(1, 'Enter a household name.').max(120, 'Household names can be up to 120 characters.').optional(),
+  timeZone: z.string().trim().min(1).max(64).optional(),
+}).refine((value) => Object.values(value).some((field) => field !== undefined), 'Choose something to update.');
+
 export const memberRoleInput = z.object({ role: z.enum(['owner', 'member']) });
 
 export const invitationInput = z.object({ email: z.string().email().max(254).optional() });

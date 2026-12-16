@@ -106,3 +106,42 @@ test('invitations are listed, created and revoked by owners only', async () => {
   assert.equal((await t.request(alex, { method: 'GET', url: '/api/invitations' })).json().length, 0);
   await t.close();
 });
+
+test('members can view and update only their own profile', async () => {
+  const t = await createTestApp();
+  const before = (await t.request(sam, { method: 'GET', url: '/api/profile' })).json();
+  assert.equal(before.id, sam);
+  assert.equal(before.defaultWeightUnit, 'lb');
+
+  const updated = await t.request(sam, {
+    method: 'PATCH',
+    url: '/api/profile',
+    payload: { displayName: '  Samantha  ', dailyCalorieTarget: 1800, defaultWeightUnit: 'kg' },
+  });
+  assert.equal(updated.statusCode, 204);
+  const after = (await t.request(sam, { method: 'GET', url: '/api/profile' })).json();
+  assert.deepEqual([after.displayName, after.dailyCalorieTarget, after.defaultWeightUnit], ['Samantha', 1800, 'kg']);
+  assert.equal((await members(t, alex)).find((member) => member.id === alex)?.displayName, 'Alex');
+
+  await t.request(sam, { method: 'PATCH', url: '/api/profile', payload: { defaultWeightUnit: 'lb' } });
+  const partial = (await t.request(sam, { method: 'GET', url: '/api/profile' })).json();
+  assert.deepEqual([partial.displayName, partial.dailyCalorieTarget, partial.defaultWeightUnit], ['Samantha', 1800, 'lb']);
+
+  for (const payload of [{}, { displayName: '   ' }, { displayName: 'x'.repeat(121) }, { dailyCalorieTarget: 0 }, { defaultWeightUnit: 'stone' }]) {
+    assert.equal((await t.request(sam, { method: 'PATCH', url: '/api/profile', payload })).statusCode, 400, JSON.stringify(payload));
+  }
+  await t.close();
+});
+
+test('only owners change the household name and time zone', async () => {
+  const t = await createTestApp();
+  assert.equal((await t.request(sam, { method: 'PATCH', url: '/api/household', payload: { name: 'Mine' } })).statusCode, 403);
+  assert.equal((await t.request(alex, { method: 'PATCH', url: '/api/household', payload: { timeZone: 'Mars/Base' } })).statusCode, 400);
+  assert.equal((await t.request(alex, { method: 'PATCH', url: '/api/household', payload: {} })).statusCode, 400);
+
+  const changed = await t.request(alex, { method: 'PATCH', url: '/api/household', payload: { name: ' The Smiths ', timeZone: 'America/New_York' } });
+  assert.equal(changed.statusCode, 204);
+  const row = get<{ name: string; time_zone: string }>(t.db, 'SELECT name, time_zone FROM households LIMIT 1');
+  assert.deepEqual([row?.name, row?.time_zone], ['The Smiths', 'America/New_York']);
+  await t.close();
+});

@@ -261,6 +261,10 @@ CREATE INDEX workout_completions_history_idx
 CREATE INDEX workout_completions_member_idx
   ON workout_completions (member_id, scheduled_date DESC, id DESC);
 `,
+  `
+ALTER TABLE household_members
+  ADD COLUMN default_weight_unit text NOT NULL DEFAULT 'lb' CHECK (default_weight_unit IN ('lb', 'kg'));
+`,
 ];
 
 export const latestSchemaVersion = migrations.length;

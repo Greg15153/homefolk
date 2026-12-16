@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as oidc from 'openid-client';
 import { z } from 'zod';
 import { resolveAuthMode, type AuthMode } from './config.js';
-import type { AuthContext } from './context.js';
+import { isValidTimeZone, type AuthContext } from './context.js';
 import { get, isoAfter, nowIso, run, transaction, type Db } from './db.js';
 import { HttpError } from './errors.js';
 import { setupInput } from './schemas.js';
@@ -56,15 +56,6 @@ function cookieOptions(maxAgeSeconds: number) {
     path: '/',
     maxAge: maxAgeSeconds,
   };
-}
-
-function isValidTimeZone(value: string): boolean {
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function loadSession(db: Db, token: string | undefined): AuthContext | null {

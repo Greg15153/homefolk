@@ -9,6 +9,7 @@ import type {
   Member,
   PlanEntry,
   PortalSession,
+  Profile,
   Scope,
   ShoppingItem,
   ThemePreference,
@@ -73,6 +74,7 @@ class PortalStore extends EventTarget {
   toastSerial = 0;
   editingGuard: () => boolean = () => false;
 
+  readonly profile = new Resource<Profile>('members', () => request('/api/profile'), 'Your profile could not be loaded.');
   readonly members = new Resource<Member[]>('members', () => request('/api/members'), 'Household members could not be loaded.');
   readonly meals = new Resource<Meal[]>('meals', () => request('/api/meals'), 'Recipes could not be loaded.');
   readonly plan = new ResourceFamily<PlanEntry[]>((week) => new Resource<PlanEntry[]>(
@@ -236,7 +238,11 @@ class PortalStore extends EventTarget {
       persistenceError = true;
     }
     this.emit('my-day');
-    if (!this.isOidc) void this.loadSession();
+    if (!this.isOidc) {
+      void this.loadSession();
+      this.profile.markStale();
+      if (this.profile.active) void this.profile.load();
+    }
     if (persistenceError) this.toast('Profile changed for now, but could not be saved in this browser.');
   }
 
@@ -264,7 +270,7 @@ class PortalStore extends EventTarget {
 
   private resources(): Resource<unknown>[] {
     return [
-      this.members, this.meals, ...this.plan.all(), ...this.shopping.all(), this.tasks, this.archive,
+      this.profile, this.members, this.meals, ...this.plan.all(), ...this.shopping.all(), this.tasks, this.archive,
       this.chores, this.workouts, this.invitations, this.history, this.workoutHistory,
     ];
   }

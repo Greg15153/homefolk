@@ -37,7 +37,7 @@ export class PortalNav extends LightElement {
           <span class="avatar-stack" aria-hidden="true">${members.map((member) => html`<span title=${member.displayName}>${member.displayName.slice(0, 1)}</span>`)}</span>
         </div>
         <div class="account-actions">
-          <span class="account-name">${session?.displayName ?? ''}</span>
+          <a class="account-name profile-link" href="#profile" title="Edit your profile" aria-current=${ifDefined(page === 'profile' ? 'page' : undefined)}>${session?.displayName ?? ''}</a>
           <a class="secondary members-link" href="#members" aria-current=${ifDefined(page === 'members' ? 'page' : undefined)}>Members</a>
           ${store.isOidc ? html`<button type="button" class="secondary sign-out" @click=${this.signOut}>Sign out</button>` : ''}
         </div>

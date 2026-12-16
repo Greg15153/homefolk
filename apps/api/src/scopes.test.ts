@@ -23,6 +23,8 @@ test('single-area writes map to a single scope', () => {
   assert.deepEqual(deriveScopes('PUT', '/api/shopping-list/check'), ['shopping']);
   assert.deepEqual(deriveScopes('PUT', '/api/household/members/m1/calorie-target'), ['members']);
   assert.deepEqual(deriveScopes('PATCH', '/api/members/m1'), ['members']);
+  assert.deepEqual(deriveScopes('PATCH', '/api/profile'), ['members']);
+  assert.deepEqual(deriveScopes('PATCH', '/api/household'), ['members']);
   assert.deepEqual(deriveScopes('POST', '/api/invitations'), ['invitations']);
   assert.deepEqual(deriveScopes('DELETE', '/api/invitations/i1'), ['invitations']);
   assert.deepEqual(deriveScopes('POST', '/api/workout-routines/r1/completions'), ['workouts']);

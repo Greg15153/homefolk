@@ -29,6 +29,15 @@ export function requireOwner(request: FastifyRequest, message: string): AuthCont
   return context;
 }
 
+export function isValidTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function householdDate(timeZone: string, date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,

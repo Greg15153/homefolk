@@ -51,6 +51,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .household { margin-left: auto; display: flex; align-items: center; gap: 9px; color: #485851; font-size: 12px; font-weight: 600; }
 .account-actions { display: flex; align-items: center; gap: 7px; }
 .account-name { color: #53645a; font-size: 11px; font-weight: 600; }
+.profile-link { padding: 4px 6px; border-radius: 6px; color: #3f5247; text-decoration: none; }
+.profile-link:hover { text-decoration: underline; }
+.profile-link[aria-current='page'] { color: #1d6452; text-decoration: underline; }
 .account-actions .secondary { min-height: 32px; padding: 0 10px; border-radius: 999px; font-size: 10px; }
 .household-icon { color: #718e7d; font-size: 19px; }
 .avatar-stack { display: flex; margin-left: 4px; }
@@ -474,7 +477,8 @@ h1 span { color: #55785b; }
   .subnav a { font-size: 10px; }
   .household { gap: 5px; font-size: 10px; }
   .realtime-status { gap: 0; font-size: 0; }
-  .account-name { display: none; }
+  .account-name:not(.profile-link) { display: none; }
+  .profile-link { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .avatar-stack { display: none; }
   .page { padding: 32px 16px 18px; }
   .hero { align-items: start; flex-direction: column; margin-bottom: 24px; }
@@ -665,6 +669,15 @@ meal-plan-dialog, recipe-dialog, task-dialog, workout-dialog, confirm-dialog { d
 .invite-result { margin-bottom: 14px; padding: 12px; border: 1px solid #cfe0d3; border-radius: 10px; background: #f3f8f3; }
 .invite-link-row { display: flex; gap: 8px; }
 .account-panel .secondary { margin-top: 4px; }
+.profile-view { max-width: 900px; margin: 0 auto; }
+.profile-view .panel { margin-bottom: 18px; }
+.profile-form, .household-settings-form { display: grid; gap: 14px; max-width: 520px; }
+.profile-form label, .household-settings-form label { display: grid; gap: 5px; color: #40564b; font-size: 12px; font-weight: 600; }
+.profile-form label span, .household-settings-form label span { color: #56665b; font-weight: 400; }
+.profile-form :is(input, select), .household-settings-form :is(input, select) { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid #cbd6ca; border-radius: 8px; background: #fff; color: #23332f; }
+.profile-form input[readonly] { background: #f3f5f0; color: #56665b; }
+.profile-form .primary, .household-settings-form .primary { justify-self: start; }
+.profile-form .form-error, .household-settings-form .form-error { margin: 0; color: #a02b2b; font-size: 12px; }
 .confirm-dialog { width: min(420px, calc(100vw - 32px)); padding: 24px; border: 1px solid #e3e8df; border-radius: 14px; background: #fff; color: #34473d; box-shadow: 0 20px 80px #1b302c32; }
 .confirm-dialog::backdrop { background: #1d2c2870; backdrop-filter: blur(3px); }
 .confirm-message { margin: 0 0 20px; color: #4a5c52; font-size: 13px; line-height: 1.5; }
@@ -672,6 +685,7 @@ meal-plan-dialog, recipe-dialog, task-dialog, workout-dialog, confirm-dialog { d
 .primary.is-danger { background: #a53d33; }
 :root[data-theme='dark'] .confirm-dialog { background: var(--theme-surface); }
 :root[data-theme='dark'] :is(.member-row, .invitation-row, .invite-result) { border-color: var(--theme-border); background: #202b25; }
-:root[data-theme='dark'] :is(.member-role-select, .invite-form input, .invite-link) { background: var(--theme-surface-raised); }
+:root[data-theme='dark'] :is(.member-role-select, .invite-form input, .invite-link, .profile-form :is(input, select), .household-settings-form :is(input, select)) { background: var(--theme-surface-raised); }
+:root[data-theme='dark'] .profile-link[aria-current='page'] { color: #8fd3bd; }
 :root[data-theme='dark'] .role-badge { background: #2a3a30; }
 :root[data-theme='dark'] .role-badge.is-owner { background: #3e5a47; }

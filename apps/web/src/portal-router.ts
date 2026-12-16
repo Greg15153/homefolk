@@ -1,5 +1,5 @@
 export type PageId =
-  | 'planner' | 'history' | 'board' | 'chores' | 'my-day' | 'workouts' | 'workout-history' | 'members';
+  | 'planner' | 'history' | 'board' | 'chores' | 'my-day' | 'workouts' | 'workout-history' | 'members' | 'profile';
 export type SectionId = PageId | 'recipes' | 'shopping';
 export type NavGroup = 'my-day' | 'workouts' | 'household' | 'planner';
 
@@ -19,6 +19,7 @@ const routes: Record<string, Route> = {
   '#workouts': { page: 'workouts', section: 'workouts' },
   '#workout-history': { page: 'workout-history', section: 'workout-history' },
   '#members': { page: 'members', section: 'members' },
+  '#profile': { page: 'profile', section: 'profile' },
 };
 
 export const defaultRoute: Route = { page: 'planner', section: 'planner' };
@@ -34,6 +35,7 @@ export const documentTitles: Record<SectionId, string> = {
   workouts: 'Household — Workout plans',
   'workout-history': 'Household — Workout history',
   members: 'Household — Members',
+  profile: 'Household — Your profile',
 };
 
 /** An empty hash is the planner; other unknown hashes (such as the skip link) keep the current page. */
@@ -49,7 +51,8 @@ export function navGroup(page: PageId): NavGroup | null {
     case 'workout-history': return 'workouts';
     case 'board':
     case 'chores': return 'household';
-    case 'members': return null;
+    case 'members':
+    case 'profile': return null;
     default: return 'planner';
   }
 }

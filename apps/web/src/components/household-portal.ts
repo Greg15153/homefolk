@@ -15,6 +15,7 @@ import './chores-page.js';
 import './workouts-page.js';
 import './workout-history-page.js';
 import './members-page.js';
+import './profile-page.js';
 
 export class HouseholdPortal extends LightElement {
   static override properties = { route: { state: true } };
@@ -75,6 +76,7 @@ export class HouseholdPortal extends LightElement {
       case 'workouts': return html`<workouts-page></workouts-page>`;
       case 'workout-history': return html`<workout-history-page></workout-history-page>`;
       case 'members': return html`<members-page></members-page>`;
+      case 'profile': return html`<profile-page></profile-page>`;
       default: return html`<meal-planner-page></meal-planner-page>`;
     }
   }

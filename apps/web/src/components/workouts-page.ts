@@ -15,7 +15,7 @@ export class WorkoutsPage extends LightElement {
   constructor() {
     super();
     new StoreController(this, ['session']);
-    new ResourceController(this, () => [store.workouts, store.members]);
+    new ResourceController(this, () => [store.workouts, store.members, store.profile]);
   }
 
   protected override render(): TemplateResult {

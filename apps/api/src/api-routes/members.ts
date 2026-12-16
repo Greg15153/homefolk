@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { AuthMode } from '../config.js';
-import { requireAuth, requireOwner } from '../context.js';
+import { isValidTimeZone, requireAuth, requireOwner } from '../context.js';
 import { all, get, isoAfter, nowIso, run, transaction, type Db } from '../db.js';
 import { HttpError } from '../errors.js';
 import type { HouseholdEventHub } from '../realtime.js';
-import { idParams, invitationInput, memberRoleInput } from '../schemas.js';
+import { householdSettingsInput, idParams, invitationInput, memberRoleInput, profileInput } from '../schemas.js';
 import { hashToken, newToken } from '../tokens.js';
 
 const invitationDurationMs = 1000 * 60 * 60 * 24 * 7;
@@ -39,6 +39,66 @@ export function registerMemberRoutes(
        ORDER BY display_name COLLATE NOCASE, id`,
       context.householdId,
     ).map((member) => ({ ...member, email: context.role === 'owner' ? member.email : null }));
+  });
+
+  const loadProfile = (memberId: string, householdId: string) => get<Record<string, unknown>>(
+    db,
+    `SELECT id, display_name AS displayName, email, role,
+            daily_calorie_target AS dailyCalorieTarget, default_weight_unit AS defaultWeightUnit
+     FROM household_members
+     WHERE id = ? AND household_id = ?`,
+    memberId,
+    householdId,
+  );
+
+  app.get('/api/profile', async (request, reply) => {
+    const { memberId, householdId } = requireAuth(request);
+    const profile = loadProfile(memberId, householdId);
+    if (!profile) return reply.code(404).send({ error: 'Household member not found.' });
+    return profile;
+  });
+
+  app.patch('/api/profile', async (request, reply) => {
+    const { memberId, householdId } = requireAuth(request);
+    const body = profileInput.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: body.error.issues[0]?.message ?? 'Check your profile details.' });
+    }
+    const { displayName, dailyCalorieTarget, defaultWeightUnit } = body.data;
+    const result = run(
+      db,
+      `UPDATE household_members
+       SET display_name = COALESCE(?, display_name),
+           daily_calorie_target = COALESCE(?, daily_calorie_target),
+           default_weight_unit = COALESCE(?, default_weight_unit)
+       WHERE id = ? AND household_id = ?`,
+      displayName ?? null,
+      dailyCalorieTarget ?? null,
+      defaultWeightUnit ?? null,
+      memberId,
+      householdId,
+    );
+    if (!result.changes) return reply.code(404).send({ error: 'Household member not found.' });
+    return reply.code(204).send();
+  });
+
+  app.patch('/api/household', async (request, reply) => {
+    const { householdId } = requireOwner(request, 'Only household owners can change household settings.');
+    const body = householdSettingsInput.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: body.error.issues[0]?.message ?? 'Check the household settings.' });
+    }
+    if (body.data.timeZone !== undefined && !isValidTimeZone(body.data.timeZone)) {
+      return reply.code(400).send({ error: 'Choose a valid IANA time zone, such as America/New_York.' });
+    }
+    run(
+      db,
+      'UPDATE households SET name = COALESCE(?, name), time_zone = COALESCE(?, time_zone) WHERE id = ?',
+      body.data.name ?? null,
+      body.data.timeZone ?? null,
+      householdId,
+    );
+    return reply.code(204).send();
   });
 
   app.patch('/api/members/:id', async (request, reply) => {

@@ -28,6 +28,7 @@ export function deriveScopes(method: string, url: string): Scope[] {
   if (hasPrefix(path, '/api/shopping-list')) return ['shopping'];
   if (hasPrefix(path, '/api/household/tasks')) return ['tasks', 'chores'];
   if (hasPrefix(path, '/api/household/chores')) return ['chores', 'tasks'];
+  if (hasPrefix(path, '/api/profile') || path === '/api/household') return ['members'];
   if (hasPrefix(path, '/api/household/members') || hasPrefix(path, '/api/members')) return ['members'];
   if (hasPrefix(path, '/api/invitations')) return ['invitations'];
   if (hasPrefix(path, '/api/workout-routines')) return ['workouts'];

@@ -85,6 +85,15 @@ export interface Member {
   email: string | null;
 }
 
+export interface Profile {
+  id: string;
+  displayName: string;
+  email: string | null;
+  role: MemberRole;
+  dailyCalorieTarget: number;
+  defaultWeightUnit: WorkoutWeightUnit;
+}
+
 export interface Invitation {
   id: string;
   email: string | null;

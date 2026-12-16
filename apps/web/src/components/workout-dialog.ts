@@ -75,13 +75,14 @@ export class WorkoutDialog extends LightElement {
     const defaultMemberId = routine?.memberId
       ?? (choices.some((member) => member.id === store.myDayMemberId) ? store.myDayMemberId : choices[0]?.id ?? '');
     const todayWeekday = store.today().getDay();
+    const weightUnit = routine?.weightUnit ?? store.profile.data?.defaultWeightUnit ?? 'lb';
     return html`<dialog class="workout-dialog" aria-labelledby="workout-dialog-title">
       ${keyed(this.generation, html`<form class="workout-form" @submit=${this.submit}>
         <div class="dialog-heading"><div><p class="eyebrow">A PLAN THAT MOVES WITH YOU</p><h2 id="workout-dialog-title">${routine ? 'Edit workout plan' : 'Add a workout plan'}</h2></div><button type="button" class="icon-button close-workout" aria-label="Close" @click=${() => this.close()}>×</button></div>
         <label>Workout group name<input name="name" maxlength="120" required placeholder="e.g. Leg Day" .value=${routine?.name ?? ''}></label>
         <label>For<select name="memberId" required>${choices.map((member) => html`<option value=${member.id} ?selected=${member.id === defaultMemberId}>${member.displayName}</option>`)}</select></label>
         <fieldset class="workout-day-fields"><legend>Repeat on</legend><div class="workout-weekday-options">${workoutWeekdayOrder.map((day) => html`<label><input type="checkbox" name="scheduleDay" value=${day} ?checked=${routine ? routine.scheduleDays.includes(day) : day === todayWeekday}><span>${weekdayLabels[day].slice(0, 3)}</span></label>`)}</div></fieldset>
-        <label>Weight unit<select name="weightUnit"><option value="lb" ?selected=${(routine?.weightUnit ?? 'lb') === 'lb'}>Pounds (lb)</option><option value="kg" ?selected=${routine?.weightUnit === 'kg'}>Kilograms (kg)</option></select></label>
+        <label>Weight unit<select name="weightUnit"><option value="lb" ?selected=${weightUnit === 'lb'}>Pounds (lb)</option><option value="kg" ?selected=${weightUnit === 'kg'}>Kilograms (kg)</option></select></label>
         <section class="workout-exercise-editor">
           <div class="editor-section-heading"><div><strong>Exercises</strong><span>Include sets, reps, weight, and optional focus tags.</span></div><button type="button" class="secondary add-workout-exercise" @click=${this.addExercise}>＋ Add exercise</button></div>
           <div class="workout-exercise-list">${repeat(this.exercises, (row) => row.id, (row) => html`<div class="workout-exercise-row">

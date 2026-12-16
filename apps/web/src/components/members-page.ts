@@ -9,21 +9,28 @@ import { store, StoreController } from '../portal-store.js';
 import { ResourceController } from '../resource.js';
 import { errorMessage, memberInitials } from '../portal-view-helpers.js';
 
+const timeZones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
 const expiryDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 export class MembersPage extends LightElement {
   static override properties = {
     inviteUrl: { state: true },
     inviting: { state: true },
+    savingSettings: { state: true },
+    settingsError: { state: true },
   };
 
   declare inviteUrl: string;
   declare inviting: boolean;
+  declare savingSettings: boolean;
+  declare settingsError: string;
 
   constructor() {
     super();
     this.inviteUrl = '';
     this.inviting = false;
+    this.savingSettings = false;
+    this.settingsError = '';
     new StoreController(this, ['session']);
     new ResourceController(this, () => [store.members, store.isOwner ? store.invitations : null]);
   }
@@ -41,11 +48,7 @@ export class MembersPage extends LightElement {
         <ul class="member-list">${repeat(members, (member) => member.id, (member) => this.renderMember(member, owner))}</ul>
       </section>` : nothing}
       ${owner && resourcesReady(required) ? this.renderInvitations(store.invitations.data!) : nothing}
-      <section class="panel account-panel" aria-labelledby="account-heading">
-        <div class="panel-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h2 id="account-heading">Sessions</h2></div></div>
-        <p class="panel-note">Signed in on a device you no longer use? Sign out everywhere to end every active session for your account, including this one.</p>
-        <button type="button" class="secondary sign-out-everywhere" @click=${() => void this.signOutEverywhere()}>Sign out everywhere</button>
-      </section>
+      ${owner ? this.renderHouseholdSettings() : nothing}
     </section>`;
   }
 
@@ -63,6 +66,39 @@ export class MembersPage extends LightElement {
     : html`<span class="role-badge ${member.role === 'owner' ? 'is-owner' : ''}">${member.role === 'owner' ? 'Owner' : 'Member'}</span>`}
     </li>`;
   }
+
+  private renderHouseholdSettings(): TemplateResult {
+    const session = store.session;
+    return html`<section class="panel household-settings-panel" aria-labelledby="household-settings-heading">
+      <div class="panel-heading"><div><p class="eyebrow">THE BASICS</p><h2 id="household-settings-heading">Household settings</h2></div></div>
+      <form class="household-settings-form" @submit=${this.saveHouseholdSettings}>
+        <label>Household name<input name="name" maxlength="120" required .value=${session?.householdName ?? ''}></label>
+        <label>Time zone <span>(decides when "today" starts for chores, workouts and meals)</span><input name="timeZone" list="household-time-zones" required maxlength="64" .value=${session?.timeZone ?? ''}></label>
+        <datalist id="household-time-zones">${timeZones.map((zone) => html`<option value=${zone}></option>`)}</datalist>
+        ${this.settingsError ? html`<p class="form-error" role="alert">${this.settingsError}</p>` : nothing}
+        <button type="submit" class="primary save-household-settings" ?disabled=${this.savingSettings}>Save settings</button>
+      </form>
+    </section>`;
+  }
+
+  private readonly saveHouseholdSettings = async (event: Event): Promise<void> => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    this.savingSettings = true;
+    this.settingsError = '';
+    try {
+      await request('/api/household', {
+        method: 'PATCH',
+        body: JSON.stringify({ name: String(data.get('name') ?? '').trim(), timeZone: String(data.get('timeZone') ?? '').trim() }),
+      });
+      store.toast('Household settings saved.');
+      store.refresh(['members']);
+    } catch (error) {
+      this.settingsError = errorMessage(error, 'The household settings could not be saved.');
+    } finally {
+      this.savingSettings = false;
+    }
+  };
 
   private renderInvitations(invitations: Invitation[]): TemplateResult {
     return html`<section class="panel invitations-panel" aria-labelledby="invitations-heading">
@@ -172,20 +208,6 @@ export class MembersPage extends LightElement {
     store.refresh(['invitations']);
   }
 
-  private async signOutEverywhere(): Promise<void> {
-    const confirmed = await confirmAction({
-      heading: 'Sign out everywhere?',
-      message: 'Every device signed in to your account, including this one, will be signed out.',
-      confirmLabel: 'Sign out everywhere',
-      danger: true,
-    });
-    if (!confirmed) return;
-    try {
-      await store.signOut(true);
-    } catch (error) {
-      store.toast(errorMessage(error, 'Could not sign out everywhere.'));
-    }
-  }
 }
 
 customElements.define('members-page', MembersPage);
