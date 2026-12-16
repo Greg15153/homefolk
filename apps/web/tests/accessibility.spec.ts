@@ -1,0 +1,1116 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+declare global {
+  interface Window {
+    __householdTestEventSource?: EventTarget;
+  }
+}
+
+const household = {
+  household: {
+    id: 'test-household',
+    name: 'Test Household',
+    memberId: 'member-1',
+    members: [
+      { id: 'member-1', displayName: 'Alex', dailyCalorieTarget: 2000 },
+      { id: 'member-2', displayName: 'Sam', dailyCalorieTarget: 1800 },
+    ],
+  },
+  meals: [{
+    id: 'meal-1',
+    name: 'Tomato soup',
+    description: 'A simple family favorite.',
+    photoUrl: null,
+    sourceUrl: null,
+    servings: 4,
+    caloriesPerServing: 300,
+    ingredients: [{ name: 'Tomatoes', variant: 'chopped', quantity: 4, unit: 'each' }],
+    steps: ['Chop the tomatoes.', 'Simmer until tender.'],
+    averageRating: 4.5,
+    ratingCount: 2,
+  }],
+  entries: [],
+  shoppingItems: [],
+  chores: [],
+  workoutRoutines: [] as MockWorkoutRoutine[],
+  todayWorkoutCompletions: [] as string[],
+  tasks: [{
+    id: 'task-1',
+    title: 'Replace hallway bulb',
+    description: 'Use the spare bulb from the closet.',
+    dueDate: null,
+    status: 'todo',
+    createdByMemberId: 'member-1',
+    createdByDisplayName: 'Alex',
+    assignedToMemberId: 'member-2',
+    assignedToDisplayName: 'Sam',
+  }],
+};
+
+type MockTask = typeof household.tasks[number] & {
+  choreId?: string | null;
+  choreCadence?: 'daily' | 'weekly' | null;
+  choreWeekday?: number | null;
+  choreActive?: boolean | null;
+  choreNextDueDate?: string | null;
+  archivedAt?: string | null;
+};
+
+type MockChore = {
+  id: string;
+  title: string;
+  description: string;
+  cadence: 'daily' | 'weekly';
+  weekday: number | null;
+  nextDueDate: string;
+  createdByMemberId: string;
+  createdByDisplayName: string | null;
+  assignedToMemberId: string | null;
+  assignedToDisplayName: string | null;
+  isActive: boolean;
+};
+
+type MockWorkoutExercise = {
+  id: string;
+  name: string;
+  sets: number;
+  reps: number;
+  weight: number;
+  focusTags: string[];
+};
+
+type MockWorkoutRoutine = {
+  id: string;
+  name: string;
+  memberId: string;
+  memberName: string;
+  scheduleDays: number[];
+  weightUnit: 'lb' | 'kg';
+  isActive: boolean;
+  exercises: MockWorkoutExercise[];
+};
+
+type MockWorkoutCompletion = {
+  id: string;
+  routineId: string;
+  memberName: string;
+  routineName: string;
+  date: string;
+  completedAt: string;
+  exercises: Array<Omit<MockWorkoutExercise, 'id'> & { weightUnit: 'lb' | 'kg' }>;
+};
+
+const history = {
+  entries: [{
+    id: 'entry-1',
+    mealId: 'meal-1',
+    date: '2025-01-01',
+    slot: 'dinner',
+    servings: 2,
+    mealName: 'Tomato soup',
+    photoUrl: null,
+    caloriesPerServing: 300,
+    portions: [
+      { memberId: 'member-1', displayName: 'Alex', servings: 1, calories: 300 },
+      { memberId: 'member-2', displayName: 'Sam', servings: 1, calories: 300 },
+    ],
+    ratings: [
+      { memberId: 'member-1', displayName: 'Alex', rating: 4 },
+      { memberId: 'member-2', displayName: 'Sam', rating: 5 },
+    ],
+    averageRating: 4.5,
+    ratingCount: 2,
+  }],
+  nextCursor: null,
+};
+
+function dateKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+async function openBoard(page: Page): Promise<void> {
+  await page.locator('.main-nav [data-page="household"]').click();
+}
+
+async function openChores(page: Page): Promise<void> {
+  await openBoard(page);
+  await page.locator('.household-subnav [data-section="chores"]').click();
+}
+
+test.beforeEach(async ({ page }) => {
+  let tasks: MockTask[] = household.tasks.map((task) => ({ ...task }));
+  let archivedTasks: MockTask[] = [];
+  let chores: MockChore[] = household.chores.map((chore) => ({ ...chore }));
+  let workoutRoutines: MockWorkoutRoutine[] = household.workoutRoutines.map((routine) => ({ ...routine }));
+  let todayWorkoutCompletions: string[] = [];
+  let workoutCompletions: MockWorkoutCompletion[] = [];
+  await page.addInitScript(() => {
+    class TestEventSource extends EventTarget {
+      static latest: TestEventSource | null = null;
+
+      constructor(readonly url: string) {
+        super();
+        TestEventSource.latest = this;
+        queueMicrotask(() => this.dispatchEvent(new Event('open')));
+      }
+
+      close(): void {}
+    }
+
+    Object.defineProperty(window, 'EventSource', { configurable: true, value: TestEventSource });
+    Object.defineProperty(window, '__householdTestEventSource', {
+      configurable: true,
+      get: () => TestEventSource.latest,
+    });
+  });
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/session') {
+      const memberId = route.request().headers()['x-dev-member-id'] ?? 'member-1';
+      const member = household.household.members.find((item) => item.id === memberId) ?? household.household.members[0]!;
+      await route.fulfill({
+        json: {
+          authenticated: true,
+          authMode: 'development',
+          householdId: household.household.id,
+          householdName: household.household.name,
+          memberId: member.id,
+          displayName: member.displayName,
+          role: 'member',
+          csrfToken: null,
+        },
+      });
+    } else if (path === '/api/bootstrap') {
+      await route.fulfill({ json: { ...household, tasks, chores, workoutRoutines, todayWorkoutCompletions } });
+    } else if (path === '/api/household/tasks/archive' && route.request().method() === 'GET') {
+      await route.fulfill({ json: archivedTasks });
+    } else if (path === '/api/history') {
+      await route.fulfill({ json: history });
+    } else if (path === '/api/workouts/history') {
+      await route.fulfill({ json: { entries: workoutCompletions, nextCursor: null } });
+    } else if (path === '/api/workout-routines' && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as {
+        name: string;
+        memberId: string;
+        scheduleDays: number[];
+        weightUnit: 'lb' | 'kg';
+        exercises: Array<Omit<MockWorkoutExercise, 'id'>>;
+      };
+      const member = household.household.members.find((item) => item.id === body.memberId)!;
+      const id = 'workout-1';
+      workoutRoutines = [...workoutRoutines, {
+        ...body,
+        id,
+        memberName: member.displayName,
+        isActive: true,
+        exercises: body.exercises.map((exercise, index) => ({ ...exercise, id: `workout-exercise-${index + 1}` })),
+      }];
+      await route.fulfill({ status: 201, json: { id } });
+    } else if (path.startsWith('/api/workout-routines/') && path.endsWith('/completions') && route.request().method() === 'POST') {
+      const routineId = path.split('/').at(-2)!;
+      const { date } = route.request().postDataJSON() as { date: string };
+      const routine = workoutRoutines.find((item) => item.id === routineId);
+      if (routine && !workoutCompletions.some((item) => item.routineId === routineId && item.date === date)) {
+        todayWorkoutCompletions = [...todayWorkoutCompletions, routineId];
+        workoutCompletions = [{
+          id: 'workout-completion-1',
+          routineId,
+          memberName: routine.memberName,
+          routineName: routine.name,
+          date,
+          completedAt: new Date().toISOString(),
+          exercises: routine.exercises.map(({ id: _id, ...exercise }) => ({ ...exercise, weightUnit: routine.weightUnit })),
+        }, ...workoutCompletions];
+      }
+      await route.fulfill({ status: 204 });
+    } else if (path.startsWith('/api/workout-routines/') && route.request().method() === 'PUT') {
+      const id = path.split('/').at(-1)!;
+      const body = route.request().postDataJSON() as {
+        name: string;
+        memberId: string;
+        scheduleDays: number[];
+        weightUnit: 'lb' | 'kg';
+        exercises: Array<Omit<MockWorkoutExercise, 'id'>>;
+      };
+      const member = household.household.members.find((item) => item.id === body.memberId)!;
+      workoutRoutines = workoutRoutines.map((routine) => routine.id === id
+        ? {
+          ...routine,
+          ...body,
+          memberName: member.displayName,
+          exercises: body.exercises.map((exercise, index) => ({ ...exercise, id: `workout-exercise-${index + 1}` })),
+        }
+        : routine);
+      await route.fulfill({ status: 204 });
+    } else if (path.startsWith('/api/workout-routines/') && route.request().method() === 'PATCH') {
+      const id = path.split('/').at(-1)!;
+      const { active } = route.request().postDataJSON() as { active: boolean };
+      workoutRoutines = workoutRoutines.map((routine) => routine.id === id ? { ...routine, isActive: active } : routine);
+      await route.fulfill({ status: 204 });
+    } else if (path.startsWith('/api/workout-routines/') && route.request().method() === 'DELETE') {
+      const id = path.split('/').at(-1)!;
+      workoutRoutines = workoutRoutines.filter((routine) => routine.id !== id);
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/household/tasks' && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as {
+        title: string;
+        description: string;
+        dueDate: string | null;
+        createdByMemberId: string;
+        assignedToMemberId: string | null;
+      };
+      const creator = household.household.members.find((member) => member.id === body.createdByMemberId);
+      const assignee = body.assignedToMemberId
+        ? household.household.members.find((member) => member.id === body.assignedToMemberId)
+        : undefined;
+      tasks = [...tasks, {
+        id: 'task-2',
+        ...body,
+        status: 'todo',
+        createdByDisplayName: creator?.displayName ?? null,
+        assignedToDisplayName: assignee?.displayName ?? null,
+      }];
+      await route.fulfill({ status: 201, json: { id: 'task-2' } });
+    } else if (path === '/api/household/chores' && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as {
+        title: string;
+        description: string;
+        cadence: 'daily' | 'weekly';
+        weekday: number | null;
+        startDate: string;
+        createdByMemberId: string;
+        assignedToMemberId: string | null;
+      };
+      const firstDue = new Date(`${body.startDate}T00:00:00Z`);
+      if (body.cadence === 'weekly' && body.weekday !== null) {
+        while (firstDue.getUTCDay() !== body.weekday) firstDue.setUTCDate(firstDue.getUTCDate() + 1);
+      }
+      const dueDate = firstDue.toISOString().slice(0, 10);
+      const creator = household.household.members.find((member) => member.id === body.createdByMemberId);
+      const assignee = body.assignedToMemberId
+        ? household.household.members.find((member) => member.id === body.assignedToMemberId)
+        : undefined;
+      chores = [...chores, {
+        id: 'chore-1',
+        title: body.title,
+        description: body.description,
+        cadence: body.cadence,
+        weekday: body.weekday,
+        nextDueDate: dueDate,
+        createdByMemberId: body.createdByMemberId,
+        createdByDisplayName: creator?.displayName ?? null,
+        assignedToMemberId: body.assignedToMemberId,
+        assignedToDisplayName: assignee?.displayName ?? null,
+        isActive: true,
+      }];
+      tasks = [...tasks, {
+        id: 'task-chore-1',
+        title: body.title,
+        description: body.description,
+        dueDate,
+        status: 'todo',
+        createdByMemberId: body.createdByMemberId,
+        createdByDisplayName: creator?.displayName ?? null,
+        assignedToMemberId: body.assignedToMemberId,
+        assignedToDisplayName: assignee?.displayName ?? null,
+        choreId: 'chore-1',
+        choreCadence: body.cadence,
+        choreWeekday: body.weekday,
+        choreActive: true,
+        choreNextDueDate: dueDate,
+      }];
+      await route.fulfill({ status: 201, json: { id: 'task-chore-1', choreId: 'chore-1' } });
+    } else if (path === '/api/household/chores/chore-1' && route.request().method() === 'PATCH') {
+      const { active } = route.request().postDataJSON() as { active: boolean };
+      chores = chores.map((chore) => chore.id === 'chore-1' ? { ...chore, isActive: active } : chore);
+      tasks = tasks.map((task) => task.choreId === 'chore-1' ? { ...task, choreActive: active } : task);
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/household/chores/chore-1' && route.request().method() === 'DELETE') {
+      chores = chores.filter((chore) => chore.id !== 'chore-1');
+      tasks = tasks.map((task) => task.choreId === 'chore-1'
+        ? { ...task, choreId: null, choreCadence: null, choreWeekday: null, choreActive: null, choreNextDueDate: null }
+        : task);
+      await route.fulfill({ status: 204 });
+    } else if (path.startsWith('/api/household/tasks/') && path.endsWith('/archive') && route.request().method() === 'PATCH') {
+      const taskId = path.split('/').at(-2);
+      const { archived } = route.request().postDataJSON() as { archived: boolean };
+      if (archived) {
+        const task = tasks.find((item) => item.id === taskId);
+        if (task) {
+          archivedTasks = [{ ...task, archivedAt: new Date().toISOString() }, ...archivedTasks];
+          tasks = tasks.filter((item) => item.id !== taskId);
+        }
+      } else {
+        const task = archivedTasks.find((item) => item.id === taskId);
+        if (task) {
+          tasks = [...tasks, { ...task, archivedAt: null }];
+          archivedTasks = archivedTasks.filter((item) => item.id !== taskId);
+        }
+      }
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/household/tasks/task-1' && route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as {
+        title: string;
+        description: string;
+        dueDate: string | null;
+        assignedToMemberId: string | null;
+      };
+      const assignee = body.assignedToMemberId
+        ? household.household.members.find((member) => member.id === body.assignedToMemberId)
+        : undefined;
+      tasks = tasks.map((task) => task.id === 'task-1'
+        ? { ...task, ...body, assignedToDisplayName: assignee?.displayName ?? null }
+        : task);
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/household/tasks/task-1' && route.request().method() === 'DELETE') {
+      tasks = tasks.filter((task) => task.id !== 'task-1');
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/household/tasks/task-1/status' && route.request().method() === 'PATCH') {
+      const { status } = route.request().postDataJSON() as { status: string };
+      tasks = tasks.map((task) => task.id === 'task-1' ? { ...task, status } : task);
+      await route.fulfill({ status: 204 });
+    } else if (path.startsWith('/api/household/tasks/task-chore-') && path.endsWith('/status') && route.request().method() === 'PATCH') {
+      const { status } = route.request().postDataJSON() as { status: string };
+      const taskId = path.split('/').at(-2);
+      const task = tasks.find((item) => item.id === taskId);
+      tasks = tasks.map((item) => item.id === taskId ? { ...item, status: status as MockTask['status'] } : item);
+      if (status === 'done' && task?.choreId && task.dueDate === task.choreNextDueDate && task.choreActive) {
+        const nextDate = new Date(`${task.dueDate}T00:00:00Z`);
+        nextDate.setUTCDate(nextDate.getUTCDate() + (task.choreCadence === 'weekly' ? 7 : 1));
+        const nextDueDate = nextDate.toISOString().slice(0, 10);
+        chores = chores.map((chore) => chore.id === task.choreId ? { ...chore, nextDueDate } : chore);
+        tasks = tasks.map((item) => item.choreId === task.choreId
+          ? { ...item, choreNextDueDate: nextDueDate }
+          : item);
+        tasks = [...tasks, {
+          ...task,
+          id: 'task-chore-next',
+          dueDate: nextDueDate,
+          choreNextDueDate: nextDueDate,
+          status: 'todo',
+        }];
+      }
+      await route.fulfill({ status: 204 });
+    } else {
+      await route.fulfill({ status: 404, json: { error: 'Unexpected test request.' } });
+    }
+  });
+
+  await page.goto('/');
+  await expect(page.locator('.planner-view')).toBeVisible();
+});
+
+async function expectAccessible(page: import('@playwright/test').Page): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  const violations = results.violations.flatMap(({ id, impact, nodes }) =>
+    nodes.map((node) => `${impact ?? 'unknown'} ${id}: ${node.target.join(', ')}\n${node.html}\n${node.any.map((check) => check.message).join('\n')}`));
+  expect(violations, violations.join('\n')).toEqual([]);
+}
+
+test('theme selection follows system colors and persists per browser profile', async ({ page }) => {
+  const appearanceMenu = page.locator('.appearance-menu');
+  await appearanceMenu.locator('summary').click();
+  const themeSelect = page.locator('.appearance-select');
+  await expect(themeSelect).toBeVisible();
+  await expect(themeSelect).toHaveValue('system');
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(20, 27, 23)');
+  await themeSelect.selectOption('light');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(246, 247, 242)');
+  await appearanceMenu.locator('summary').click();
+  await page.locator('.appearance-select').selectOption('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await page.evaluate(() => localStorage.getItem('homefolk-color-theme'))).toBe('dark');
+  await openBoard(page);
+  await expectAccessible(page);
+  await appearanceMenu.locator('summary').click();
+  await expectAccessible(page);
+
+  await page.reload();
+  await page.locator('.appearance-menu > summary').click();
+  await expect(page.locator('.appearance-select')).toHaveValue('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.locator('.appearance-select').selectOption('system');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+  await page.evaluate(() => localStorage.setItem('homefolk-color-theme', 'white'));
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.locator('.appearance-menu > summary').click();
+  await expect(page.locator('.appearance-select')).toHaveValue('light');
+});
+
+test('planner and meal dialogs have no axe violations', async ({ page }) => {
+  await expectAccessible(page);
+
+  await page.locator('.add-meal').click();
+  await expect(page.locator('.meal-dialog')).toBeVisible();
+  await expectAccessible(page);
+  await page.locator('.close-dialog').click();
+
+  await page.locator('.add-recipe').first().click();
+  await expect(page.locator('.recipe-dialog')).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('history and its meal ratings have no axe violations', async ({ page }) => {
+  await page.locator('.meal-subnav [data-section="history"]').click();
+  await expect(page.locator('.history-card')).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('offers OIDC account creation or sign-in when no portal session is available', async ({ page }) => {
+  await page.route('**/api/session', async (route) => {
+    await route.fulfill({ json: { authenticated: false, authMode: 'oidc', loginUrl: '/auth/login' } });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: 'Get started' })).toHaveAttribute('href', '/auth/login');
+});
+
+test('first OIDC user can create the household using the one-time setup code', async ({ page }) => {
+  let setupComplete = false;
+  let submittedSetup: { code: string; householdName: string } | null = null;
+  await page.route('**/api/session', async (route) => {
+    await route.fulfill({
+      json: setupComplete
+        ? {
+          authenticated: true,
+          authMode: 'oidc',
+          householdId: household.household.id,
+          householdName: 'The Example Home',
+          memberId: 'member-1',
+          displayName: 'Alex',
+          role: 'owner',
+          csrfToken: 'csrf-token',
+        }
+        : {
+          authenticated: false,
+          authMode: 'oidc',
+          setupRequired: true,
+          setupDisplayName: 'Alex',
+          setupEmail: 'alex@example.test',
+        },
+    });
+  });
+  await page.route('**/api/household-setup', async (route) => {
+    submittedSetup = route.request().postDataJSON() as { code: string; householdName: string };
+    setupComplete = true;
+    await route.fulfill({ status: 201, json: { created: true } });
+  });
+  await page.goto('/');
+
+  await expect(page.getByRole('heading', { name: 'Set up your household' })).toBeVisible();
+  await page.getByLabel('Household name').fill('The Example Home');
+  await page.getByLabel('One-time setup code').fill('setup-secret');
+  await page.getByRole('button', { name: 'Create household' }).click();
+
+  await expect(page.locator('.brand')).toBeVisible();
+  expect(submittedSetup).toEqual({ code: 'setup-secret', householdName: 'The Example Home' });
+});
+
+test('meal history reports request failures and can retry', async ({ page }) => {
+  await page.route('**/api/history', async (route) => {
+    await route.fulfill({ status: 503, json: { error: 'History temporarily unavailable.' } });
+  });
+  await page.locator('.meal-subnav [data-section="history"]').click();
+  await expect(page.locator('.history-message')).toHaveAttribute('role', 'alert');
+  await expect(page.locator('.history-message')).toContainText('History temporarily unavailable.');
+  await expect(page.locator('.retry-history')).toBeVisible();
+
+  await page.unroute('**/api/history');
+  await page.locator('.retry-history').click();
+  await expect(page.locator('.history-card')).toBeVisible();
+});
+
+test('portal navigation supports direct links and browser history', async ({ page }) => {
+  await page.locator('.main-nav [data-page="workouts"]').click();
+  await expect(page).toHaveURL(/#workouts$/);
+  await expect(page.locator('.workout-view')).toBeVisible();
+  await page.locator('.main-nav [data-page="household"]').click();
+  await expect(page).toHaveURL(/#board$/);
+  await page.goBack();
+  await expect(page.locator('.workout-view')).toBeVisible();
+  await page.goForward();
+  await expect(page.locator('.board-view')).toBeVisible();
+});
+
+test('refreshes the current page when a household update arrives', async ({ page }) => {
+  const remoteTask: MockTask = {
+    id: 'remote-task',
+    title: 'Sam added this reminder',
+    description: 'Remember to water the plants.',
+    dueDate: null,
+    status: 'todo',
+    createdByMemberId: 'member-2',
+    createdByDisplayName: 'Sam',
+    assignedToMemberId: null,
+    assignedToDisplayName: null,
+  };
+  let includeRemoteTask = false;
+  await page.route('**/api/bootstrap**', async (route) => {
+    await route.fulfill({
+      json: {
+        ...household,
+        tasks: includeRemoteTask ? [...household.tasks, remoteTask] : household.tasks,
+      },
+    });
+  });
+  await openBoard(page);
+  await expect(page.locator('.presence-button')).toHaveText('✓');
+
+  includeRemoteTask = true;
+  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('invalidate')));
+
+  await expect(page.getByText('Sam added this reminder')).toBeVisible();
+  await expect(page.locator('.toast')).toContainText('latest household changes');
+});
+
+test('shows live connection state and other connected household members beside the theme switcher', async ({ page }) => {
+  const presenceButton = page.locator('.presence-button');
+  await expect(presenceButton).toHaveText('✓');
+  await expect(presenceButton).toHaveAttribute('aria-describedby', 'presence-tooltip');
+
+  await page.evaluate(() => {
+    window.__householdTestEventSource?.dispatchEvent(new MessageEvent('presence', {
+      data: JSON.stringify({ members: ['Sam', 'Taylor'] }),
+    }));
+  });
+  await presenceButton.hover();
+  const tooltip = page.locator('.presence-tooltip');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('Sam');
+  await expect(tooltip).toContainText('Taylor');
+  await expectAccessible(page);
+
+  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('error')));
+  await expect(presenceButton).toHaveText('×');
+  await expect(tooltip).toContainText('Not connected');
+  await expect(tooltip).toContainText('No other household members are connected.');
+});
+
+test('refreshes the current page after the event stream reconnects', async ({ page }) => {
+  const remoteTask: MockTask = {
+    id: 'remote-task',
+    title: 'Sam added this reminder',
+    description: 'Remember to water the plants.',
+    dueDate: null,
+    status: 'todo',
+    createdByMemberId: 'member-2',
+    createdByDisplayName: 'Sam',
+    assignedToMemberId: null,
+    assignedToDisplayName: null,
+  };
+  let includeRemoteTask = false;
+  await page.route('**/api/bootstrap**', async (route) => {
+    await route.fulfill({
+      json: {
+        ...household,
+        tasks: includeRemoteTask ? [...household.tasks, remoteTask] : household.tasks,
+      },
+    });
+  });
+  await openBoard(page);
+  await expect(page.locator('.presence-button')).toHaveText('✓');
+
+  includeRemoteTask = true;
+  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('open')));
+
+  await expect(page.getByText('Sam added this reminder')).toBeVisible();
+});
+
+test('waits to refresh remote changes until the open editor is closed', async ({ page }) => {
+  const remoteTask: MockTask = {
+    id: 'remote-task',
+    title: 'Sam added this reminder',
+    description: 'Remember to water the plants.',
+    dueDate: null,
+    status: 'todo',
+    createdByMemberId: 'member-2',
+    createdByDisplayName: 'Sam',
+    assignedToMemberId: null,
+    assignedToDisplayName: null,
+  };
+  let includeRemoteTask = false;
+  await page.route('**/api/bootstrap**', async (route) => {
+    await route.fulfill({
+      json: {
+        ...household,
+        tasks: includeRemoteTask ? [...household.tasks, remoteTask] : household.tasks,
+      },
+    });
+  });
+  await openBoard(page);
+  await page.locator('.add-task').click();
+  const titleInput = page.locator('.task-form [name="title"]');
+  await titleInput.fill('My unsaved draft');
+
+  includeRemoteTask = true;
+  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('invalidate')));
+
+  await expect(page.locator('.task-dialog')).toBeVisible();
+  await expect(titleInput).toHaveValue('My unsaved draft');
+  await expect(page.locator('.toast')).toContainText('waiting');
+  await page.locator('.close-task').click();
+
+  await expect(page.getByText('Sam added this reminder')).toBeVisible();
+
+  await page.goto('/#workout-history');
+  await expect(page.locator('.workout-history-view')).toBeVisible();
+  await expect(page.locator('.workout-subnav')).toBeVisible();
+});
+
+test('a failed bootstrap refresh is visible and retryable', async ({ page }) => {
+  let shouldFail = true;
+  await page.route('**/api/bootstrap**', async (route) => {
+    if (shouldFail) {
+      await route.fulfill({ status: 503, json: { error: 'Portal data temporarily unavailable.' } });
+      return;
+    }
+    await route.fallback();
+  });
+  await page.locator('.next-week').click();
+  await expect(page.locator('.bootstrap-error')).toContainText('Portal data temporarily unavailable.');
+  shouldFail = false;
+  await page.locator('.bootstrap-error .retry').click();
+  await expect(page.locator('.bootstrap-error')).toHaveCount(0);
+});
+
+test('the most recent weekly bootstrap response wins', async ({ page }) => {
+  const monday = new Date();
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  const mondayKey = dateKey(monday);
+  const nextMonday = new Date(monday);
+  nextMonday.setDate(nextMonday.getDate() + 7);
+  const nextMondayKey = dateKey(nextMonday);
+  await page.route('**/api/bootstrap**', async (route) => {
+    const requestedWeek = new URL(route.request().url()).searchParams.get('weekStart');
+    if (requestedWeek === nextMondayKey) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await route.fulfill({
+        json: { ...household, household: { ...household.household, name: 'Stale week response' } },
+      });
+    } else if (requestedWeek === mondayKey) {
+      await route.fulfill({
+        json: { ...household, household: { ...household.household, name: 'Current week response' } },
+      });
+    } else {
+      await route.fallback();
+    }
+  });
+
+  await page.locator('.next-week').click();
+  await page.locator('.previous-week').click();
+  await expect(page.locator('.household')).toContainText('Current week response');
+  await page.waitForTimeout(250);
+  await expect(page.locator('.household')).toContainText('Current week response');
+});
+
+test('My Day shows personal meals and due tasks and remembers the selected member', async ({ page }) => {
+  const shiftedDateKey = (days: number): string => {
+    const date = new Date();
+    date.setDate(date.getDate() + days);
+    return dateKey(date);
+  };
+  const today = shiftedDateKey(0);
+  const tasks: MockTask[] = [
+    { ...household.tasks[0]!, id: 'my-today', title: 'Take out the bins', dueDate: today, assignedToMemberId: 'member-1', assignedToDisplayName: 'Alex' },
+    { ...household.tasks[0]!, id: 'my-overdue', title: 'Return library books', dueDate: shiftedDateKey(-1), status: 'in_progress', assignedToMemberId: 'member-1', assignedToDisplayName: 'Alex' },
+    { ...household.tasks[0]!, id: 'shared-today', title: 'Pick up groceries', dueDate: today, assignedToMemberId: null, assignedToDisplayName: null },
+    { ...household.tasks[0]!, id: 'upcoming-chore', title: 'Water plants', dueDate: shiftedDateKey(3), assignedToMemberId: 'member-1', assignedToDisplayName: 'Alex', choreId: 'chore-1' },
+    { ...household.tasks[0]!, id: 'other-member', title: 'Sam’s appointment', dueDate: today, assignedToMemberId: 'member-2', assignedToDisplayName: 'Sam' },
+    { ...household.tasks[0]!, id: 'outside-preview', title: 'Next week task', dueDate: shiftedDateKey(8), assignedToMemberId: 'member-1', assignedToDisplayName: 'Alex' },
+  ];
+  let shoppingItems = [{
+    key: 'tomatoes::chopped::each',
+    name: 'Tomatoes',
+    variant: 'chopped',
+    unit: 'each',
+    quantity: 4,
+    sources: ['Tomato soup'],
+    checked: false,
+  }];
+  await page.route('**/api/bootstrap*', async (route) => {
+    await route.fulfill({
+      json: {
+        ...household,
+        tasks,
+        shoppingItems,
+        entries: [{
+          id: 'today-entry',
+          mealId: 'meal-1',
+          date: today,
+          slot: 'dinner',
+          servings: 2,
+          portions: [
+            { memberId: 'member-1', servings: 1.5 },
+            { memberId: 'member-2', servings: 0.5 },
+          ],
+        }],
+      },
+    });
+  });
+  await page.route('**/api/shopping-list/check', async (route) => {
+    const body = route.request().postDataJSON() as { name: string; variant: string; unit: string; checked: boolean };
+    shoppingItems = shoppingItems.map((item) => item.name === body.name
+      && item.variant === body.variant
+      && item.unit === body.unit
+      ? { ...item, checked: body.checked }
+      : item);
+    await route.fulfill({ status: 204 });
+  });
+  await page.reload();
+  await page.locator('.main-nav [data-page="my-day"]').click();
+
+  const profile = page.locator('.my-day-member-select');
+  await expect(profile).toHaveValue('');
+  await profile.selectOption('member-1');
+  await expect(page.locator('.my-day-view')).toContainText('Take out the bins');
+  await expect(page.locator('.my-day-view')).toContainText('Return library books');
+  await expect(page.locator('.my-day-view')).toContainText('Pick up groceries');
+  await expect(page.locator('.my-day-view')).toContainText('Tomato soup');
+  await expect(page.locator('.my-day-view')).toContainText('450 cal');
+  await expect(page.locator('.my-day-view')).not.toContainText('Sam’s appointment');
+  await expect(page.locator('.my-day-upcoming')).toContainText('Water plants');
+  await expect(page.locator('.my-day-upcoming')).not.toContainText('Next week task');
+  await expect(page.locator('.my-day-shopping')).toContainText('Tomatoes');
+  await expect(page.locator('.my-day-shopping input')).not.toBeChecked();
+  const shoppingCheckRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/shopping-list/check') && request.method() === 'PUT');
+  await page.locator('.my-day-shopping .shopping-item').click();
+  expect((await shoppingCheckRequest).postDataJSON()).toMatchObject({ name: 'Tomatoes', checked: true });
+  await expect(page.locator('.my-day-shopping input')).toBeChecked();
+  await expect(page.locator('.meal-subnav')).toBeHidden();
+  await expect(page.locator('.household-subnav')).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('homefolk-my-day-member'))).toBe('member-1');
+  await expectAccessible(page);
+
+  await page.reload();
+  await page.locator('.main-nav [data-page="my-day"]').click();
+  await expect(page.locator('.my-day-member-select')).toHaveValue('member-1');
+});
+
+test('workout plans support personal schedules, exercises, editing, and weight units', async ({ page }) => {
+  await page.locator('.main-nav [data-page="workouts"]').click();
+  await expect(page.locator('.workout-subnav')).toBeVisible();
+  await expect(page.locator('.meal-subnav')).toBeHidden();
+  await expect(page).toHaveURL(/#workouts$/);
+  const actionAppearance = (selector: string) => page.locator(selector).evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      borderRadius: style.borderRadius,
+      minHeight: style.minHeight,
+      padding: style.padding,
+      backgroundColor: style.backgroundColor,
+      boxShadow: style.boxShadow,
+      fontSize: style.fontSize,
+    };
+  });
+  const workoutActionAppearance = await actionAppearance('.add-workout');
+  expect(workoutActionAppearance).toEqual(await actionAppearance('.add-task'));
+  expect(workoutActionAppearance).toEqual(await actionAppearance('.add-chore'));
+  await page.locator('.add-workout').click();
+
+  const form = page.locator('.workout-form');
+  await expect(page.locator('.workout-dialog')).toBeVisible();
+  await expect(form.locator('[name="weightUnit"]')).toHaveValue('lb');
+  await form.locator('[name="name"]').fill('Leg Day');
+  await form.locator('[name="memberId"]').selectOption('member-1');
+  await form.locator('input[name="scheduleDay"][value="1"]').check();
+  await form.locator('input[name="scheduleDay"][value="3"]').check();
+  await form.locator('[name="weightUnit"]').selectOption('kg');
+  await form.locator('[name="workoutExerciseName"]').fill('Goblet squat');
+  await form.locator('[name="workoutExerciseSets"]').fill('3');
+  await form.locator('[name="workoutExerciseReps"]').fill('12');
+  await form.locator('[name="workoutExerciseWeight"]').fill('20');
+  await form.locator('[name="workoutExerciseFocus"]').fill('Knee, hip');
+
+  const createRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/workout-routines') && request.method() === 'POST');
+  await form.locator('.submit-workout').click();
+  expect((await createRequest).postDataJSON()).toEqual({
+    name: 'Leg Day',
+    memberId: 'member-1',
+    scheduleDays: [1, 3],
+    weightUnit: 'kg',
+    exercises: [{ name: 'Goblet squat', sets: 3, reps: 12, weight: 20, focusTags: ['Knee', 'hip'] }],
+  });
+  const plan = page.locator('.workout-plan-card');
+  await expect(plan).toContainText('Leg Day');
+  await expect(plan).toContainText('3 sets × 12 reps · 20 kg');
+  await expect(plan).toContainText('Knee');
+  await expect(page.locator('.meal-subnav')).toBeHidden();
+
+  await plan.locator('.edit-workout').click();
+  await expect(form.locator('[name="weightUnit"]')).toHaveValue('kg');
+  await form.locator('[name="workoutExerciseWeight"]').fill('22.5');
+  const updateRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/workout-routines/workout-1') && request.method() === 'PUT');
+  await form.locator('.submit-workout').click();
+  expect((await updateRequest).postDataJSON()).toMatchObject({
+    name: 'Leg Day',
+    weightUnit: 'kg',
+    exercises: [{ weight: 22.5 }],
+  });
+  await expect(plan).toContainText('22.5 kg');
+  await expectAccessible(page);
+});
+
+test('My Day workouts can be completed and retained in workout history', async ({ page }) => {
+  const routine: MockWorkoutRoutine = {
+    id: 'workout-today',
+    name: 'Core',
+    memberId: 'member-1',
+    memberName: 'Alex',
+    scheduleDays: [new Date().getDay()],
+    weightUnit: 'lb',
+    isActive: true,
+    exercises: [{
+      id: 'exercise-core',
+      name: 'Plank',
+      sets: 3,
+      reps: 30,
+      weight: 0,
+      focusTags: ['core'],
+    }],
+  };
+  let completed = false;
+  const completionHistory: MockWorkoutCompletion[] = [];
+  await page.route('**/api/bootstrap*', async (route) => {
+    await route.fulfill({
+      json: {
+        ...household,
+        workoutRoutines: [routine],
+        todayWorkoutCompletions: completed ? [routine.id] : [],
+      },
+    });
+  });
+  await page.route('**/api/workout-routines/workout-today/completions', async (route) => {
+    completed = true;
+    completionHistory.unshift({
+      id: 'completion-today',
+      routineId: routine.id,
+      memberName: routine.memberName,
+      routineName: routine.name,
+      date: dateKey(new Date()),
+      completedAt: new Date().toISOString(),
+      exercises: routine.exercises.map(({ id: _id, ...exercise }) => ({ ...exercise, weightUnit: routine.weightUnit })),
+    });
+    await route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/workouts/history*', async (route) => {
+    await route.fulfill({ json: { entries: completionHistory, nextCursor: null } });
+  });
+  await page.reload();
+  await page.locator('.main-nav [data-page="my-day"]').click();
+  await page.locator('.my-day-member-select').selectOption('member-1');
+  await expect(page.locator('.my-day-workouts')).toContainText('Core');
+  await expect(page.locator('.my-day-workouts')).toContainText('Plank');
+  await expect(page.locator('.my-day-workouts')).toContainText('Bodyweight');
+
+  const completionRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/workout-routines/workout-today/completions') && request.method() === 'POST');
+  await page.locator('.complete-workout').click();
+  expect((await completionRequest).postDataJSON()).toEqual({ date: dateKey(new Date()) });
+  await expect(page.getByRole('button', { name: 'Completed' })).toBeDisabled();
+
+  await page.locator('.main-nav [data-page="workouts"]').click();
+  await page.locator('.workout-subnav [data-section="workout-history"]').click();
+  await expect(page.locator('.workout-history-card')).toContainText('Core');
+  await expect(page.locator('.workout-history-card')).toContainText('Plank');
+  await expectAccessible(page);
+});
+
+test('board and task dialog have no axe violations', async ({ page }) => {
+  await openBoard(page);
+  await expect(page.locator('.meal-subnav')).toBeHidden();
+  await expect(page.locator('.household-subnav')).toBeVisible();
+  await expect(page.locator('.board-view .add-chore')).toHaveCount(0);
+  const taskCard = page.locator('.task-card');
+  await expect(taskCard).toBeVisible();
+  await expect(taskCard.locator('.task-avatar-creator')).toHaveText('A');
+  await expect(taskCard.locator('.task-avatar-assignee')).toHaveText('S');
+  await expect(taskCard.locator('.task-watermark')).toHaveText('🔧');
+  await expectAccessible(page);
+
+  await page.locator('.add-task').click();
+  await expect(page.locator('.task-dialog')).toBeVisible();
+  await expectAccessible(page);
+  await page.locator('.close-task').click();
+
+  await page.locator('.household-subnav [data-section="chores"]').click();
+  await expect(page.locator('.meal-subnav')).toBeHidden();
+  await expect(page.locator('.household-subnav')).toBeVisible();
+  await expectAccessible(page);
+  await page.locator('.add-chore').click();
+  await expect(page.locator('.chore-fields')).toBeVisible();
+  await expectAccessible(page);
+  await page.locator('.close-task').click();
+
+  await page.locator('.main-nav [data-page="planner"]').click();
+  await expect(page.locator('.meal-subnav')).toBeVisible();
+  await expect(page.locator('.household-subnav')).toBeHidden();
+});
+
+test('weekly chores are managed separately from their board occurrences', async ({ page }) => {
+  await openChores(page);
+  await page.locator('.add-chore').click();
+  await page.locator('[name="title"]').fill('Clean the kitchen');
+  await page.locator('[name="createdByMemberId"]').selectOption('member-1');
+  await page.locator('[name="cadence"]').selectOption('weekly');
+  await page.locator('[name="weekday"]').selectOption('4');
+  await page.locator('[name="startDate"]').fill('2025-01-01');
+
+  const createRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/household/chores') && request.method() === 'POST');
+  await page.locator('.submit-task').click();
+  const request = await createRequest;
+  expect(request.postDataJSON()).toEqual({
+    title: 'Clean the kitchen',
+    description: '',
+    cadence: 'weekly',
+    weekday: 4,
+    startDate: '2025-01-01',
+    createdByMemberId: 'member-1',
+    assignedToMemberId: null,
+  });
+
+  const chore = page.locator('.chore-schedule-card').filter({ hasText: 'Clean the kitchen' });
+  await expect(chore).toContainText('Every Thursday');
+  await expect(chore).toContainText('Next due');
+  await expectAccessible(page);
+  await chore.locator('.chore-toggle').click();
+  await expect(chore).toContainText('Paused');
+  await expect(chore.locator('.chore-toggle')).toHaveText('Resume');
+  await chore.locator('.chore-toggle').click();
+  await expect(chore.locator('.chore-toggle')).toHaveText('Pause');
+
+  page.once('dialog', (dialog) => void dialog.accept());
+  await chore.locator('.chore-delete').click();
+  await expect(page.locator('.chore-schedule-card')).toHaveCount(0);
+  await openBoard(page);
+  const occurrence = page.locator('.task-card').filter({ hasText: 'Clean the kitchen' });
+  await expect(occurrence).toHaveCount(1);
+  await expect(occurrence.locator('.task-kind')).toHaveCount(0);
+});
+
+test('completing a recurring chore shows its next occurrence', async ({ page }) => {
+  await openChores(page);
+  await page.locator('.add-chore').click();
+  await page.locator('[name="title"]').fill('Water plants');
+  await page.locator('[name="createdByMemberId"]').selectOption('member-2');
+  await page.locator('[name="startDate"]').fill('2025-01-01');
+  await page.locator('.submit-task').click();
+
+  await openBoard(page);
+  const chore = page.locator('.task-card').filter({ hasText: 'Water plants' });
+  await expect(chore.locator('.task-kind')).toHaveText('Chore');
+  await expect(chore.locator('.chore-toggle')).toHaveCount(0);
+  await chore.locator('.task-status').selectOption('done');
+  await expect(page.locator('.task-card').filter({ hasText: 'Water plants' })).toHaveCount(2);
+  await expect(page.locator('.task-column-todo .task-card').filter({ hasText: 'Water plants' }).locator('.task-kind')).toHaveText('Chore');
+});
+
+test('new board item records its creator and allows no assignee', async ({ page }) => {
+  await openBoard(page);
+  await page.locator('.add-task').click();
+  await page.locator('[name="title"]').fill('Water the plants');
+  await page.locator('[name="createdByMemberId"]').selectOption('member-2');
+  await expect(page.locator('.creator-picker .member-picker-avatar')).toHaveText('S');
+
+  const createRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/household/tasks') && request.method() === 'POST');
+  await page.locator('.submit-task').click();
+  const request = await createRequest;
+
+  expect(request.postDataJSON()).toEqual({
+    title: 'Water the plants',
+    description: '',
+    dueDate: null,
+    assignedToMemberId: null,
+    createdByMemberId: 'member-2',
+  });
+  const newTask = page.locator('.task-card').filter({ hasText: 'Water the plants' });
+  await expect(newTask).toContainText('Created by Sam');
+  await expect(newTask).toContainText('Unassigned');
+});
+
+test('editing a task keeps its creator and updates its assignee', async ({ page }) => {
+  await openBoard(page);
+  await page.locator('.task-edit').click();
+
+  const creator = page.locator('[name="createdByMemberId"]');
+  await expect(creator).toBeDisabled();
+  await expect(creator).toHaveValue('member-1');
+  await page.locator('[name="assignedToMemberId"]').selectOption('member-1');
+  await expect(page.locator('.assignee-picker .member-picker-avatar')).toHaveText('A');
+
+  const updateRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/household/tasks/task-1') && request.method() === 'PUT');
+  await page.locator('.submit-task').click();
+  const request = await updateRequest;
+
+  expect(request.postDataJSON()).toEqual({
+    title: 'Replace hallway bulb',
+    description: 'Use the spare bulb from the closet.',
+    dueDate: null,
+    assignedToMemberId: 'member-1',
+  });
+  const task = page.locator('.task-card').filter({ hasText: 'Replace hallway bulb' });
+  await expect(task).toContainText('Created by Alex');
+  await expect(task).toContainText('Assigned to Alex');
+});
+
+test('board items archive without a confirmation and can be restored from history', async ({ page }) => {
+  await openBoard(page);
+  let dialogOpened = false;
+  page.on('dialog', async (dialog) => {
+    dialogOpened = true;
+    await dialog.dismiss();
+  });
+
+  const request = page.waitForRequest((candidate) =>
+    candidate.url().endsWith('/api/household/tasks/task-1/archive') && candidate.method() === 'PATCH');
+  const response = page.waitForResponse((candidate) =>
+    candidate.url().endsWith('/api/household/tasks/task-1/archive') && candidate.request().method() === 'PATCH');
+  await page.getByRole('button', { name: 'Archive Replace hallway bulb' }).click();
+  const [archiveRequest, archiveResponse] = await Promise.all([request, response]);
+
+  expect(archiveRequest.postDataJSON()).toEqual({ archived: true });
+  expect(archiveResponse.status()).toBe(204);
+  expect(dialogOpened).toBe(false);
+  await expect(page.locator('.task-card')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'View archive' }).click();
+  const archivedTask = page.locator('.archived-task-card');
+  await expect(archivedTask).toContainText('Replace hallway bulb');
+  await expect(archivedTask).toContainText('Archived');
+  await expectAccessible(page);
+
+  await archivedTask.getByRole('button', { name: 'Restore' }).click();
+  await expect(page.locator('.archive-message')).toContainText('No archived notes or tasks yet.');
+  await page.getByRole('button', { name: 'Back to board' }).click();
+  await expect(page.locator('.task-card')).toContainText('Replace hallway bulb');
+});
+
+test('dragging a board item to another column updates its status', async ({ page }) => {
+  await openBoard(page);
+
+  const statusRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/household/tasks/task-1/status') && request.method() === 'PATCH');
+  await page.locator('.task-card').dragTo(page.locator('.task-column-in_progress'));
+  const request = await statusRequest;
+
+  expect(request.postDataJSON()).toEqual({ status: 'in_progress' });
+  await expect(page.locator('.task-column-in_progress .task-card')).toHaveCount(1);
+  await expect(page.locator('.task-column-todo .task-card')).toHaveCount(0);
+});

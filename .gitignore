@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+data/
+backups/
+test-results/
+playwright-report/
+.env
+.env.*
+!.env.example
+!deploy/.env.development.example
+*.tgz
+*.tar
+*.tar.gz
+*.zip
+.aspire/
