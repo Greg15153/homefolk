@@ -1,0 +1,123 @@
+import { z } from 'zod';
+import { isCalendarDate, isMondayDate } from './domain.js';
+
+export const idParams = z.object({ id: z.string().min(1) });
+
+export const weekStartQuery = z.object({
+  weekStart: z.string().refine(isMondayDate, 'weekStart must be a Monday in YYYY-MM-DD format.'),
+});
+
+export const historyCursorQuery = z.object({
+  beforeDate: z.string().optional(),
+  beforeId: z.string().optional(),
+});
+
+export const mealInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(2000).default(''),
+  sourceUrl: z.string().url().max(2048).nullable().default(null).refine(
+    (value) => value === null || /^https?:\/\//i.test(value),
+    'Recipe source must be an HTTP(S) URL.',
+  ),
+  photoUrl: z.string().max(1_000_000).nullable().default(null),
+  servings: z.number().positive().max(100),
+  caloriesPerServing: z.number().int().nonnegative().max(10000),
+  ingredients: z.array(
+    z.object({
+      name: z.string().trim().min(1).max(120),
+      variant: z.string().trim().max(120).default(''),
+      quantity: z.number().nonnegative().max(10000),
+      unit: z.string().trim().min(1).max(32),
+    }),
+  ).min(1).max(100),
+  steps: z.array(z.string().trim().min(1).max(2000)).max(50).default([]),
+});
+
+export const planInput = z.object({
+  mealId: z.string().min(1),
+  date: z.string().refine(isCalendarDate, 'Date must be a real calendar date.'),
+  slot: z.enum(['breakfast', 'lunch', 'dinner']),
+  servings: z.number().positive().max(100),
+  portions: z.array(z.object({
+    memberId: z.string().min(1),
+    servings: z.number().nonnegative().max(100),
+  })).min(1),
+});
+
+export const ratingInput = z.object({ rating: z.number().int().min(1).max(5) });
+
+export const checkInput = z.object({
+  weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  name: z.string().min(1),
+  variant: z.string().max(120).default(''),
+  unit: z.string().min(1),
+  checked: z.boolean(),
+});
+
+const taskFields = z.object({
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(2000).default(''),
+  dueDate: z.string().nullable().default(null).refine(
+    (value) => value === null || isCalendarDate(value),
+    'Due date must be a real calendar date.',
+  ),
+  assignedToMemberId: z.string().min(1).nullable().default(null),
+});
+
+export const createTaskInput = taskFields;
+export const updateTaskInput = taskFields;
+
+export const taskStatusInput = z.object({
+  status: z.enum(['todo', 'in_progress', 'done']),
+});
+
+export const taskArchiveInput = z.object({ archived: z.boolean() });
+
+export const createChoreInput = z.object({
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(2000).default(''),
+  cadence: z.enum(['daily', 'weekly']),
+  weekday: z.number().int().min(0).max(6).nullable().default(null),
+  startDate: z.string().refine(isCalendarDate, 'Start date must be a real calendar date.'),
+  assignedToMemberId: z.string().min(1).nullable().default(null),
+});
+
+export const choreActiveInput = z.object({ active: z.boolean() });
+
+export const calorieTargetInput = z.object({
+  dailyCalorieTarget: z.number().int().positive().max(10000),
+});
+
+export const workoutExerciseInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  sets: z.number().int().min(1).max(100),
+  reps: z.number().int().min(1).max(1000),
+  weight: z.number().nonnegative().max(2000),
+  focusTags: z.array(z.string().trim().min(1).max(50)).max(8).default([]),
+});
+
+export const workoutRoutineInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  memberId: z.string().min(1).optional(),
+  scheduleDays: z.array(z.number().int().min(0).max(6)).min(1).max(7)
+    .refine((days) => new Set(days).size === days.length, 'Choose each scheduled day only once.'),
+  weightUnit: z.enum(['lb', 'kg']).default('lb'),
+  exercises: z.array(workoutExerciseInput).min(1).max(30),
+});
+
+export type WorkoutRoutineInput = z.infer<typeof workoutRoutineInput>;
+
+export const workoutActiveInput = z.object({ active: z.boolean() });
+
+export const workoutCompletionInput = z.object({
+  date: z.string().refine(isCalendarDate, 'Workout date must be a real calendar date.'),
+});
+
+export const memberRoleInput = z.object({ role: z.enum(['owner', 'member']) });
+
+export const invitationInput = z.object({ email: z.string().email().max(254).optional() });
+
+export const setupInput = z.object({
+  code: z.string().trim().min(1).max(128),
+  householdName: z.string().trim().min(1).max(120),
+});

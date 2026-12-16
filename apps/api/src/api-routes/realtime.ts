@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { requireAuth } from '../context.js';
 import type { HouseholdEventHub } from '../realtime.js';
 
 const eventQuery = z.object({
@@ -8,7 +9,7 @@ const eventQuery = z.object({
 
 export function registerRealtimeRoutes(app: FastifyInstance, eventHub: HouseholdEventHub): void {
   app.get('/api/events', async (request, reply) => {
-    if (!request.authContext) return reply.code(401).send({ error: 'Sign in to continue.' });
+    const context = requireAuth(request);
     const query = eventQuery.safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: 'Invalid event stream request.' });
 
@@ -23,9 +24,9 @@ export function registerRealtimeRoutes(app: FastifyInstance, eventHub: Household
     response.write('retry: 5000\n\n');
 
     const unsubscribe = eventHub.subscribe(
-      request.authContext.householdId,
-      request.authContext.memberId,
-      request.authContext.displayName,
+      context.householdId,
+      context.memberId,
+      context.displayName,
       query.data.clientId ?? null,
       response,
     );

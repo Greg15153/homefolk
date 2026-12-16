@@ -1,0 +1,6 @@
+# Development/CI override: docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile

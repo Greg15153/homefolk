@@ -2,8 +2,8 @@ export type Slot = 'breakfast' | 'lunch' | 'dinner';
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
 export type ChoreCadence = 'daily' | 'weekly';
 export type WorkoutWeightUnit = 'lb' | 'kg';
-export type PortalPage = 'planner' | 'history' | 'board' | 'chores' | 'my-day' | 'workouts' | 'workout-history';
-export type PortalSection = 'planner' | 'recipes' | 'shopping' | 'history' | 'board' | 'chores' | 'my-day' | 'workouts' | 'workout-history';
+export type Scope = 'members' | 'invitations' | 'meals' | 'plan' | 'shopping' | 'tasks' | 'chores' | 'workouts' | 'history';
+export type MemberRole = 'owner' | 'member';
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 export interface HouseholdTask {
@@ -58,6 +58,11 @@ export interface WorkoutRoutine {
   exercises: WorkoutExercise[];
 }
 
+export interface Page<T> {
+  entries: T[];
+  nextCursor: { beforeDate: string; beforeId: string } | null;
+}
+
 export interface WorkoutCompletionExercise extends Omit<WorkoutExercise, 'id'> {
   weightUnit: WorkoutWeightUnit;
 }
@@ -72,15 +77,25 @@ export interface WorkoutCompletion {
   exercises: WorkoutCompletionExercise[];
 }
 
-export interface WorkoutHistoryPage {
-  entries: WorkoutCompletion[];
-  nextCursor: { beforeDate: string; beforeId: string } | null;
-}
-
 export interface Member {
   id: string;
   displayName: string;
   dailyCalorieTarget: number;
+  role: MemberRole;
+  email: string | null;
+}
+
+export interface Invitation {
+  id: string;
+  email: string | null;
+  createdAt: string;
+  expiresAt: string;
+  createdByDisplayName: string | null;
+}
+
+export interface WorkoutRoutinesResponse {
+  routines: WorkoutRoutine[];
+  todayCompletions: string[];
 }
 
 export interface Ingredient {
@@ -119,11 +134,6 @@ export interface HistoryEntry {
   ratingCount: number;
 }
 
-export interface HistoryPage {
-  entries: HistoryEntry[];
-  nextCursor: { beforeDate: string; beforeId: string } | null;
-}
-
 export interface Portion {
   memberId: string;
   servings: number;
@@ -148,17 +158,6 @@ export interface ShoppingItem {
   checked: boolean;
 }
 
-export interface PortalData {
-  household: { id: string; name: string; memberId: string; members: Member[] };
-  meals: Meal[];
-  entries: PlanEntry[];
-  shoppingItems: ShoppingItem[];
-  tasks: HouseholdTask[];
-  chores: HouseholdChore[];
-  workoutRoutines: WorkoutRoutine[];
-  todayWorkoutCompletions: string[];
-}
-
 export interface PortalSession {
   authenticated: boolean;
   authMode: 'development' | 'oidc';
@@ -167,7 +166,8 @@ export interface PortalSession {
   householdName?: string;
   memberId?: string;
   displayName?: string;
-  role?: 'owner' | 'member';
+  email?: string;
+  role?: MemberRole;
   csrfToken?: string | null;
   loginUrl?: string;
   setupRequired?: boolean;

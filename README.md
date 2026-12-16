@@ -14,7 +14,7 @@ The appearance menu offers System default, Light mode, and Dark themes. System d
 
 ## Live household updates
 
-The portal uses authenticated, household-scoped Server-Sent Events (SSE) to notify open pages after a successful change. Change notifications contain only an invalidation signal; each page reloads its data through the existing authorized HTTP API. A separate presence event shares the display names of other currently connected household members, deduplicating multiple tabs for the same person. This keeps the database as the source of truth, avoids a third-party realtime service, and preserves in-progress edits by waiting until an editor closes before refreshing. This is save-level synchronization, not simultaneous keystroke or cursor collaboration. EventSource reconnects automatically, and reconnecting refreshes the current view to catch missed updates. The current single API process uses an in-memory event hub; if the API is later scaled to multiple processes, PostgreSQL `LISTEN`/`NOTIFY` can fan out invalidations without adding an external service.
+The portal uses authenticated, household-scoped Server-Sent Events (SSE) to notify open pages after a successful change. Change notifications contain only an invalidation signal; each page reloads its data through the existing authorized HTTP API. A separate presence event shares the display names of other currently connected household members, deduplicating multiple tabs for the same person. This keeps the database as the source of truth, avoids a third-party realtime service, and preserves in-progress edits by waiting until an editor closes before refreshing. This is save-level synchronization, not simultaneous keystroke or cursor collaboration. EventSource reconnects automatically, and reconnecting refreshes the current view to catch missed updates. Each notification names the data areas that changed (meals, plan, shopping, tasks, chores, workouts, members, …), so a page refetches only what it displays. The portal is a single process with an in-memory event hub, which suits one household.
 
 Enter an ingredient's general name separately from its optional variation (for example, `Tomatoes` + `chopped` or `whole`). Matching names, variations, and units are combined; different preparations stay separate on the shopping list. Use consistent names and units for reliable aggregation. A future ingredient catalog with aliases and unit conversions could help reconcile entries such as `tomato` versus `tomatoes` or `1 cup` versus `240 ml`.
 
@@ -22,7 +22,7 @@ Past planned meals are retained in history; deleting a recipe archives it from t
 
 ## Accounts and household setup
 
-Authentication uses OpenID Connect authorization-code login with PKCE, with Google as the default provider. The first verified Google identity to complete household setup with the one-time setup code becomes its owner. Owners can create one-time invitation links that expire after seven days and may optionally be restricted to an email address. Invited users sign in with Google to join. The provider must return a verified email address.
+Authentication uses OpenID Connect authorization-code login with PKCE, with Google as the default provider. The first verified Google identity to complete household setup with the one-time setup code becomes its owner. Owners can create one-time invitation links that expire after seven days and may optionally be restricted to an email address, revoke pending invitations, change member roles and remove members from the **Members** page. Anyone can sign out of all their devices. Invited users sign in with Google to join. The provider must return a verified email address.
 
 Create a Google OAuth client for a web application and register the portal callback URI exactly. For local development, use `http://localhost:5173/auth/callback`; for deployment, use `https://<your-portal-domain>/auth/callback`. Configure:
 
@@ -34,55 +34,51 @@ Create a Google OAuth client for a web application and register the portal callb
 - `HOUSEHOLD_SETUP_CODE` — required in production. Generate a high-entropy code and keep it secret; it becomes unusable after the first household owner is set up.
 - `HOUSEHOLD_TIME_ZONE` — optional IANA time zone for the first household; defaults to `UTC`.
 
-The API derives household/member identity from its authenticated session, uses HTTP-only session cookies and CSRF tokens, and enforces member ownership for personal workouts and ratings. Production requires `NODE_ENV=production` and `AUTH_MODE=oidc`; session cookies are then marked Secure. The first household's time zone is stored in the database and used for date-sensitive API decisions.
+The API derives household/member identity from its authenticated session, uses HTTP-only session cookies and CSRF tokens, and enforces member ownership for personal workouts and ratings. `AUTH_MODE` defaults to `oidc`; the unauthenticated developer mode must be requested explicitly and is refused in production. Production requires `NODE_ENV=production`; session cookies are then marked Secure. Set `TRUST_PROXY=true` when running behind a reverse proxy so rate limits see real client addresses (the Compose file does this). The first household's time zone is stored in the database and used for date-sensitive API decisions.
 
-For local development, copy `deploy/.env.development.example` to `.env` only if you want to seed optional URL overrides. Aspire exposes `public-base-url`, `oidc-issuer`, `oidc-redirect-uri`, `google-oauth-client-id`, and `google-oauth-client-secret` as parameters; it prompts for missing required credentials and masks the secret. You can change parameter values in the Aspire dashboard without restarting the AppHost. Restart the API resource to apply credential or OIDC changes; if you change `public-base-url`, restart both API and Web. PostgreSQL and the AppHost can remain running. The AppHost uses a fresh `household` database; it does not migrate any prior provider-bound household data. Aspire generates and persists the one-time household setup code, which is printed in the API startup logs. To opt into the unauthenticated developer bypass, set `AUTH_MODE=development`; this skips OIDC, seeds the demo household and recipes, and allows switching demo profiles. Never expose this mode outside a trusted development environment. Local profile selection is not an authentication feature.
+For local development, copy `deploy/.env.development.example` to `.env` only if you want to seed optional URL overrides. Aspire exposes `public-base-url`, `oidc-issuer`, `oidc-redirect-uri`, `google-oauth-client-id`, and `google-oauth-client-secret` as parameters; it prompts for missing required credentials and masks the secret. Restart the API resource to apply credential or OIDC changes; if you change `public-base-url`, restart both API and Web.
 
 ## Run locally
 
 Prerequisites:
 
-- Node.js 20.19+, 22.13+, or 24+
+- Node.js 22.13+ or 24+ (the API uses the built-in `node:sqlite`)
 - npm
-- Docker Desktop or another Aspire-supported container runtime
+- The [Aspire CLI](https://aspire.dev) and Docker (only for the optional container run mode)
 
-Install dependencies and start the Aspire AppHost:
-
-```powershell
+```sh
 npm install
+npm --prefix apps/api install
+npm --prefix apps/web install
 npm run dev
 ```
 
-Aspire starts PostgreSQL as a container and sends API traces and action metrics to the Aspire dashboard. By default, the API and Vite frontend run on the host for fast reloads. The API listens on port `3001` and Vite proxies API/auth requests there; `API_PORT` and `WEB_PORT` can be set to change these ports.
+Aspire runs the API (port `3001`, SQLite file in `./data/household.db`) and the Vite frontend (port `5173`, proxying `/api` and `/auth` to the API) with fast reloads, and sends traces and metrics to the Aspire dashboard. `API_PORT` and `WEB_PORT` change the ports. Aspire prompts for the Google OAuth credentials and generates and persists the one-time household setup code, printed in the API startup logs; set `HOUSEHOLD_SETUP_CODE` in `.env` to choose your own. Register `http://localhost:5173/auth/callback` as the redirect URI for local development.
 
-The local portal defaults to `http://localhost:5173`. Choose **Get started** to sign in or create an account with Google. After the first sign-in, enter the one-time setup code and household name to create the household owner.
+To skip Google sign-in on your own machine, run with `AUTH_MODE=development`: this seeds a demo household and lets you switch demo profiles. Never expose it outside a trusted environment.
 
-Aspire generates and persists the setup code, then prints it in the API startup logs. Enter it to make the first Google account the household owner. If you prefer to provide your own code, set `HOUSEHOLD_SETUP_CODE` in `.env`.
+To run the production image under Aspire, set `PORTAL_RUN_MODE=container` before `npm run dev`; the portal is then served by the API container on `API_PORT`.
 
-To run the API and Web as Docker images for a production-like check, set `PORTAL_RUN_MODE=container` before `npm run dev`. Container mode uses the Dockerfiles and requires an image rebuild after source changes. Production defaults to container mode.
+## Deploy
 
-For production, deploy with Docker Compose using the instructions in [deploy/README.md](./deploy/README.md). Serve the portal through HTTPS; production session cookies are Secure.
-
-To use the developer bypass in PowerShell:
-
-```powershell
-$env:AUTH_MODE = 'development'
-npm run dev
+```sh
+npm run package        # builds the image and writes build/household-portal-<version>.tar.gz
 ```
 
-Restart Aspire after changing AppHost configuration. PostgreSQL persists in its named volume.
+Copy that single tarball to a Linux server with Docker, extract it, and run `./install.sh`. See [deploy/README.md](./deploy/README.md) for Google setup, HTTPS options, backups, restore and updates.
 
-Database schema changes run through versioned migrations at API startup. Demo records are inserted only when `AUTH_MODE=development`.
+The production image contains the API, the built web app and nothing else; data lives in one SQLite file (`/data/household.db`) with automatic online backups.
 
 ## Checks
 
-```powershell
+```sh
+npm run lint
+npm run typecheck
 npm run build
-npm --prefix apps/web install
 npm --prefix apps/web exec -- playwright install chromium
 npm test
 ```
 
-The frontend test suite runs axe-core accessibility checks against the planner, history, board, workouts, and their dialogs in Chromium. It uses mocked API responses, so it does not require Aspire or a database. Automated checks catch many WCAG issues but do not replace keyboard, screen-reader, and visual contrast review.
+API tests run against a real in-memory SQLite database. The frontend suite runs axe-core accessibility checks against the planner, history, board, workouts, members page and dialogs in Chromium using mocked API responses. Automated checks catch many WCAG issues but do not replace keyboard, screen-reader, and visual contrast review.
 
-The frontend uses browser-native Web Components and TypeScript. Shared API models, preferences, request handling, and household/workout feature views live in separate modules; API startup, app construction, authentication, migrations, and development seeding are separated. The API and frontend are separate Aspire resources so additional portal modules can be introduced independently.
+The frontend is built with [Lit](https://lit.dev) web components and TypeScript. The API (Fastify + SQLite) serves both the JSON API and the built web app, so production is a single container.

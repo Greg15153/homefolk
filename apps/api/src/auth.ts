@@ -1,40 +1,34 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import cookie from '@fastify/cookie';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { Pool } from 'pg';
+import rateLimit from '@fastify/rate-limit';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as oidc from 'openid-client';
 import { z } from 'zod';
+import { resolveAuthMode, type AuthMode } from './config.js';
+import type { AuthContext } from './context.js';
+import { get, isoAfter, nowIso, run, transaction, type Db } from './db.js';
+import { HttpError } from './errors.js';
+import { setupInput } from './schemas.js';
+import { hashToken, newToken, securelyEqual } from './tokens.js';
 
-export interface AuthContext {
-  householdId: string;
-  householdName: string;
-  timeZone: string;
-  memberId: string;
-  displayName: string;
-  email: string | null;
-  role: 'owner' | 'member';
-  csrfToken: string | null;
-}
+export type { AuthContext } from './context.js';
 
-declare module 'fastify' {
-  interface FastifyRequest {
-    authContext: AuthContext | null;
-  }
-}
-
-const sessionCookie = 'household_portal_session';
+export const sessionCookie = 'household_portal_session';
 const stateCookie = 'household_portal_oidc_state';
 const setupCookie = 'household_portal_setup';
 const sessionDurationMs = 1000 * 60 * 60 * 24 * 14;
+const loginAttemptDurationMs = 1000 * 60 * 10;
+const pendingSetupDurationMs = 1000 * 60 * 30;
+const setupAttemptLimit = 5;
+const setupAttemptWindowMs = 5 * 60 * 1000;
 
-function hash(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+export interface AuthOptions {
+  onMembersChanged?: (householdId: string) => void;
 }
 
-function securelyEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+export interface AuthSetup {
+  authMode: AuthMode;
+  publicBaseUrl: string | undefined;
 }
 
 function validateHttpUrl(value: string, label: string, requireHttps: boolean): void {
@@ -44,49 +38,14 @@ function validateHttpUrl(value: string, label: string, requireHttps: boolean): v
   }
 }
 
-export function createOidcFetch(
-  issuerValue: string,
-  internalBaseValue: string,
-  fetchImplementation: oidc.CustomFetch = (value, options) => {
-    const body = options.body instanceof Uint8Array ? Buffer.from(options.body) : options.body;
-    return fetch(value, { ...options, body });
-  },
-): oidc.CustomFetch {
-  const issuer = new URL(issuerValue);
-  const internalBase = new URL(internalBaseValue);
-  return async (value, options) => {
-    const requestUrl = new URL(value);
-    if (requestUrl.origin !== issuer.origin) {
-      return fetchImplementation(value, options);
-    }
-
-    requestUrl.protocol = internalBase.protocol;
-    requestUrl.host = internalBase.host;
-    const headers = new Headers(options.headers);
-    headers.set('host', issuer.host);
-    headers.set('x-forwarded-host', issuer.host);
-    headers.set('x-forwarded-proto', issuer.protocol.slice(0, -1));
-    return fetchImplementation(requestUrl.toString(), {
-      ...options,
-      headers: Object.fromEntries(headers.entries()),
-    });
-  };
-}
-
 export function createOidcDiscoveryOptions(
   issuerValue: string,
-  internalBaseUrl: string | undefined,
   allowInsecureHttp: boolean,
 ): oidc.DiscoveryRequestOptions {
   const issuer = new URL(issuerValue);
-  return {
-    ...(internalBaseUrl
-      ? { [oidc.customFetch]: createOidcFetch(issuerValue, internalBaseUrl) }
-      : {}),
-    ...(allowInsecureHttp && issuer.protocol === 'http:'
-      ? { execute: [oidc.allowInsecureRequests] }
-      : {}),
-  };
+  return allowInsecureHttp && issuer.protocol === 'http:'
+    ? { execute: [oidc.allowInsecureRequests] }
+    : {};
 }
 
 function cookieOptions(maxAgeSeconds: number) {
@@ -108,73 +67,109 @@ function isValidTimeZone(value: string): boolean {
   }
 }
 
-async function loadSession(pool: Pool, token: string | undefined): Promise<AuthContext | null> {
+function loadSession(db: Db, token: string | undefined): AuthContext | null {
   if (!token) return null;
-  const result = await pool.query<AuthContext>(
-    `SELECT h.id AS "householdId", h.name AS "householdName", h.time_zone AS "timeZone",
-            m.id AS "memberId", m.display_name AS "displayName", m.email,
-            m.role, s.csrf_token AS "csrfToken"
+  return get<AuthContext>(
+    db,
+    `SELECT h.id AS householdId, h.name AS householdName, h.time_zone AS timeZone,
+            m.id AS memberId, m.display_name AS displayName, m.email,
+            m.role, s.csrf_token AS csrfToken
      FROM portal_sessions s
      JOIN household_members m ON m.id = s.member_id
      JOIN households h ON h.id = m.household_id
-     WHERE s.token_hash = $1 AND s.expires_at > now()`,
-    [hash(token)],
-  );
-  return result.rows[0] ?? null;
+     WHERE s.token_hash = ? AND s.expires_at > ?`,
+    hashToken(token),
+    nowIso(),
+  ) ?? null;
 }
 
-async function loadPendingSetup(
-  pool: Pool,
-  token: string | undefined,
-): Promise<{ displayName: string; email: string } | null> {
+function loadDevelopmentMember(db: Db, memberId: string): Omit<AuthContext, 'csrfToken'> | null {
+  return get<Omit<AuthContext, 'csrfToken'>>(
+    db,
+    `SELECT h.id AS householdId, h.name AS householdName, h.time_zone AS timeZone,
+            m.id AS memberId, m.display_name AS displayName, m.email, m.role
+     FROM household_members m
+     JOIN households h ON h.id = m.household_id
+     WHERE m.id = ?`,
+    memberId,
+  ) ?? null;
+}
+
+function requestedDevelopmentMemberId(request: FastifyRequest): string {
+  const requested = request.headers['x-dev-member-id'];
+  return typeof requested === 'string' ? requested : process.env.DEV_MEMBER_ID ?? 'member-one';
+}
+
+function loadPendingSetup(db: Db, token: string | undefined): { displayName: string; email: string } | null {
   if (!token) return null;
-  const result = await pool.query<{ displayName: string; email: string }>(
-    `SELECT display_name AS "displayName", email
+  return get<{ displayName: string; email: string }>(
+    db,
+    `SELECT display_name AS displayName, email
      FROM oidc_pending_setups
-     WHERE token_hash = $1 AND expires_at > now()`,
-    [hash(token)],
+     WHERE token_hash = ? AND expires_at > ?`,
+    hashToken(token),
+    nowIso(),
+  ) ?? null;
+}
+
+function hasHouseholdOwner(db: Db): boolean {
+  return get(db, 'SELECT 1 AS found FROM household_members WHERE oidc_issuer IS NOT NULL LIMIT 1') !== undefined;
+}
+
+function startSession(db: Db, reply: FastifyReply, memberId: string): void {
+  const sessionToken = newToken();
+  run(
+    db,
+    'INSERT INTO portal_sessions (token_hash, member_id, csrf_token, expires_at) VALUES (?, ?, ?, ?)',
+    hashToken(sessionToken),
+    memberId,
+    newToken(),
+    isoAfter(sessionDurationMs),
   );
-  return result.rows[0] ?? null;
+  void reply.clearCookie(setupCookie, { path: '/' });
+  void reply.setCookie(sessionCookie, sessionToken, cookieOptions(sessionDurationMs / 1000));
 }
 
-function loginRequiredError(): Error {
-  return new Error('Sign in with an invited household account to continue.');
+function verifyCsrf(context: AuthContext, request: FastifyRequest): boolean {
+  const csrfToken = request.headers['x-csrf-token'];
+  return Boolean(context.csrfToken) && typeof csrfToken === 'string' && securelyEqual(csrfToken, context.csrfToken!);
 }
 
-class HouseholdSetupError extends Error {
-  constructor(readonly statusCode: number, message: string) {
-    super(message);
-  }
-}
+const authRateLimit = { rateLimit: { max: 20, timeWindow: '1 minute' } };
 
-export function registerAuth(app: FastifyInstance, pool: Pool): void {
-  const authMode = process.env.AUTH_MODE ?? (process.env.NODE_ENV === 'production' ? 'oidc' : 'development');
+export async function registerAuth(
+  app: FastifyInstance,
+  db: Db,
+  options: AuthOptions = {},
+): Promise<AuthSetup> {
+  const authMode = resolveAuthMode(process.env);
+  const production = process.env.NODE_ENV === 'production';
   const publicBaseUrl = process.env.PUBLIC_BASE_URL;
   const oidcIssuer = process.env.OIDC_ISSUER;
   const oidcClientId = process.env.OIDC_CLIENT_ID;
   const oidcRedirectUri = process.env.OIDC_REDIRECT_URI;
+  const setupCode = process.env.HOUSEHOLD_SETUP_CODE;
+  const householdTimeZone = process.env.HOUSEHOLD_TIME_ZONE ?? 'UTC';
   const setupCodeAttempts = new Map<string, { count: number; resetAt: number }>();
-  if (authMode !== 'development' && authMode !== 'oidc') {
-    throw new Error('AUTH_MODE must be either "development" or "oidc".');
-  }
-  if (process.env.NODE_ENV === 'production' && authMode !== 'oidc') {
-    throw new Error('Development authentication cannot be enabled in production.');
-  }
+
   if (authMode === 'oidc' && (!publicBaseUrl || !oidcIssuer || !oidcClientId || !oidcRedirectUri)) {
     throw new Error('OIDC mode requires PUBLIC_BASE_URL, OIDC_ISSUER, OIDC_CLIENT_ID, and OIDC_REDIRECT_URI.');
   }
-  if (process.env.NODE_ENV === 'production' && authMode === 'oidc' && !process.env.HOUSEHOLD_SETUP_CODE) {
+  if (production && authMode === 'oidc' && !setupCode) {
     throw new Error('HOUSEHOLD_SETUP_CODE must be configured for first-household onboarding.');
   }
-  if (authMode === 'oidc' && process.env.HOUSEHOLD_SETUP_CODE
-    && Buffer.byteLength(process.env.HOUSEHOLD_SETUP_CODE) < 32) {
+  if (authMode === 'oidc' && setupCode && Buffer.byteLength(setupCode) < 32) {
     throw new Error('HOUSEHOLD_SETUP_CODE must contain at least 32 bytes.');
   }
-  if (publicBaseUrl) validateHttpUrl(publicBaseUrl, 'PUBLIC_BASE_URL', process.env.NODE_ENV === 'production');
-  if (oidcIssuer) validateHttpUrl(oidcIssuer, 'OIDC_ISSUER', process.env.NODE_ENV === 'production');
-  if (oidcRedirectUri) validateHttpUrl(oidcRedirectUri, 'OIDC_REDIRECT_URI', process.env.NODE_ENV === 'production');
+  if (authMode === 'oidc' && !isValidTimeZone(householdTimeZone)) {
+    throw new Error('HOUSEHOLD_TIME_ZONE must be a valid IANA time zone.');
+  }
+  if (publicBaseUrl) validateHttpUrl(publicBaseUrl, 'PUBLIC_BASE_URL', production);
+  if (oidcIssuer) validateHttpUrl(oidcIssuer, 'OIDC_ISSUER', production);
+  if (oidcRedirectUri) validateHttpUrl(oidcRedirectUri, 'OIDC_REDIRECT_URI', production);
 
-  void app.register(cookie);
+  await app.register(cookie);
+  await app.register(rateLimit, { global: false });
   app.decorateRequest('authContext', null);
 
   let configuration: Promise<oidc.Configuration> | null = null;
@@ -183,13 +178,17 @@ export function registerAuth(app: FastifyInstance, pool: Pool): void {
       const metadata = process.env.OIDC_CLIENT_SECRET
         ? { client_secret: process.env.OIDC_CLIENT_SECRET }
         : undefined;
-      const internalBaseUrl = process.env.OIDC_INTERNAL_BASE_URL;
-      const discoveryOptions = createOidcDiscoveryOptions(
-        oidcIssuer!,
-        internalBaseUrl,
-        process.env.NODE_ENV !== 'production',
+      const discovery = oidc.discovery(
+        new URL(oidcIssuer!),
+        oidcClientId!,
+        metadata,
+        undefined,
+        createOidcDiscoveryOptions(oidcIssuer!, !production),
       );
-      configuration = oidc.discovery(new URL(oidcIssuer!), oidcClientId!, metadata, undefined, discoveryOptions);
+      configuration = discovery;
+      discovery.catch(() => {
+        if (configuration === discovery) configuration = null;
+      });
     }
     return configuration;
   };
@@ -200,58 +199,30 @@ export function registerAuth(app: FastifyInstance, pool: Pool): void {
       || path === '/api/household-setup' || request.method === 'OPTIONS') return;
 
     if (authMode === 'development') {
-      const requestedMemberId = request.headers['x-dev-member-id'];
-      const memberId = typeof requestedMemberId === 'string'
-        ? requestedMemberId
-        : process.env.DEV_MEMBER_ID ?? 'member-one';
-      const result = await pool.query<Omit<AuthContext, 'csrfToken'>>(
-        `SELECT h.id AS "householdId", h.name AS "householdName", h.time_zone AS "timeZone",
-                m.id AS "memberId", m.display_name AS "displayName", m.email, m.role
-         FROM household_members m
-         JOIN households h ON h.id = m.household_id
-         WHERE m.id = $1`,
-        [memberId],
-      );
-      const member = result.rows[0];
+      const member = loadDevelopmentMember(db, requestedDevelopmentMemberId(request));
       if (!member) return reply.code(503).send({ error: 'The development account is not seeded.' });
       request.authContext = { ...member, csrfToken: null };
       return;
     }
 
-    const context = await loadSession(pool, request.cookies[sessionCookie]);
+    const context = loadSession(db, request.cookies[sessionCookie]);
     if (!context) return reply.code(401).send({ error: 'Sign in to continue.' });
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
-      const csrfToken = request.headers['x-csrf-token'];
-      if (!context.csrfToken || typeof csrfToken !== 'string' || !securelyEqual(csrfToken, context.csrfToken)) {
-        return reply.code(403).send({ error: 'The security token is missing or expired. Refresh and try again.' });
-      }
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !verifyCsrf(context, request)) {
+      return reply.code(403).send({ error: 'The security token is missing or expired. Refresh and try again.' });
     }
     request.authContext = context;
   });
 
-  void app.get('/api/session', async (request) => {
+  app.get('/api/session', async (request) => {
     if (authMode === 'development') {
-      const requestedMemberId = request.headers['x-dev-member-id'];
-      const memberId = typeof requestedMemberId === 'string'
-        ? requestedMemberId
-        : process.env.DEV_MEMBER_ID ?? 'member-one';
-      const result = await pool.query(
-        `SELECT h.id AS "householdId", h.name AS "householdName", h.time_zone AS "timeZone",
-                m.id AS "memberId", m.display_name AS "displayName", m.email, m.role
-         FROM household_members m
-         JOIN households h ON h.id = m.household_id
-         WHERE m.id = $1`,
-        [memberId],
-      );
-      if (!result.rows[0]) {
-        return { authenticated: false, error: 'The development account is not seeded.' };
-      }
-      return { authenticated: true, ...result.rows[0], csrfToken: null, authMode };
+      const member = loadDevelopmentMember(db, requestedDevelopmentMemberId(request));
+      if (!member) return { authenticated: false, error: 'The development account is not seeded.' };
+      return { authenticated: true, ...member, csrfToken: null, authMode };
     }
 
-    const context = await loadSession(pool, request.cookies[sessionCookie]);
+    const context = loadSession(db, request.cookies[sessionCookie]);
     if (context) return { authenticated: true, ...context, authMode };
-    const pendingSetup = await loadPendingSetup(pool, request.cookies[setupCookie]);
+    const pendingSetup = loadPendingSetup(db, request.cookies[setupCookie]);
     return pendingSetup
       ? {
         authenticated: false,
@@ -263,7 +234,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool): void {
       : { authenticated: false, authMode, loginUrl: '/auth/login' };
   });
 
-  void app.get('/auth/login', async (request, reply) => {
+  app.get('/auth/login', { config: authRateLimit }, async (request, reply) => {
     if (authMode !== 'oidc') {
       return reply.code(404).send({ error: 'OIDC sign-in is not enabled in development mode.' });
     }
@@ -272,27 +243,34 @@ export function registerAuth(app: FastifyInstance, pool: Pool): void {
 
     let inviteTokenHash: string | null = null;
     if (query.data.invite) {
-      inviteTokenHash = hash(query.data.invite);
-      const invitation = await pool.query(
-        `SELECT 1 FROM household_invitations
-         WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()`,
-        [inviteTokenHash],
+      inviteTokenHash = hashToken(query.data.invite);
+      const invitation = get(
+        db,
+        `SELECT 1 AS found FROM household_invitations
+         WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?`,
+        inviteTokenHash,
+        nowIso(),
       );
-      if (!invitation.rowCount) return reply.code(400).send({ error: 'This invitation has expired or was already used.' });
+      if (!invitation) return reply.code(400).send({ error: 'This invitation has expired or was already used.' });
     }
 
-    const state = randomBytes(32).toString('base64url');
-    const nonce = randomBytes(32).toString('base64url');
+    const state = newToken();
+    const nonce = newToken();
     const codeVerifier = oidc.randomPKCECodeVerifier();
     const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
-    await pool.query(
-      `INSERT INTO oidc_login_attempts
-         (state_hash, nonce, code_verifier, invite_token_hash, expires_at)
-       VALUES ($1, $2, $3, $4, now() + interval '10 minutes')`,
-      [hash(state), nonce, codeVerifier, inviteTokenHash],
+    const authorizationConfiguration = await getConfiguration();
+    run(
+      db,
+      `INSERT INTO oidc_login_attempts (state_hash, nonce, code_verifier, invite_token_hash, expires_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      hashToken(state),
+      nonce,
+      codeVerifier,
+      inviteTokenHash,
+      isoAfter(loginAttemptDurationMs),
     );
     void reply.setCookie(stateCookie, state, cookieOptions(600));
-    const authorizationUrl = oidc.buildAuthorizationUrl(await getConfiguration(), {
+    const authorizationUrl = oidc.buildAuthorizationUrl(authorizationConfiguration, {
       redirect_uri: oidcRedirectUri!,
       response_type: 'code',
       scope: 'openid email profile',
@@ -304,158 +282,153 @@ export function registerAuth(app: FastifyInstance, pool: Pool): void {
     return reply.redirect(authorizationUrl.href);
   });
 
-  void app.get('/auth/callback', async (request, reply) => {
+  app.get('/auth/callback', { config: authRateLimit }, async (request, reply) => {
     if (authMode !== 'oidc') return reply.code(404).send({ error: 'OIDC sign-in is not enabled.' });
     const state = request.cookies[stateCookie];
     void reply.clearCookie(stateCookie, { path: '/' });
     if (!state) return reply.code(400).send({ error: 'The sign-in request expired. Please try again.' });
 
-    const attemptResult = await pool.query<{
-      nonce: string;
-      codeVerifier: string;
-      inviteTokenHash: string | null;
-    }>(
+    const attempt = get<{ nonce: string; codeVerifier: string; inviteTokenHash: string | null }>(
+      db,
       `DELETE FROM oidc_login_attempts
-       WHERE state_hash = $1 AND expires_at > now()
-       RETURNING nonce, code_verifier AS "codeVerifier",
-                 invite_token_hash AS "inviteTokenHash"`,
-      [hash(state)],
+       WHERE state_hash = ? AND expires_at > ?
+       RETURNING nonce, code_verifier AS codeVerifier, invite_token_hash AS inviteTokenHash`,
+      hashToken(state),
+      nowIso(),
     );
-    const attempt = attemptResult.rows[0];
     if (!attempt) return reply.code(400).send({ error: 'The sign-in request expired. Please try again.' });
 
-    const callbackUrl = new URL(request.url, oidcRedirectUri);
-    const tokens = await oidc.authorizationCodeGrant(await getConfiguration(), callbackUrl, {
-      expectedState: state,
-      expectedNonce: attempt.nonce,
-      pkceCodeVerifier: attempt.codeVerifier,
-    });
-    const claims = tokens.claims();
+    let claims: oidc.IDToken | undefined;
+    try {
+      const tokens = await oidc.authorizationCodeGrant(
+        await getConfiguration(),
+        new URL(request.url, oidcRedirectUri),
+        { expectedState: state, expectedNonce: attempt.nonce, pkceCodeVerifier: attempt.codeVerifier },
+      );
+      claims = tokens.claims();
+    } catch (error) {
+      request.log.warn(
+        { errorName: error instanceof Error ? error.name : 'unknown', errorCode: (error as { code?: unknown }).code },
+        'OIDC callback failed.',
+      );
+      return reply.code(400).send({ error: 'Sign-in could not be completed. Please try again.' });
+    }
     if (!claims?.sub || claims.email_verified !== true || typeof claims.email !== 'string') {
       return reply.code(403).send({ error: 'The identity provider must return a verified email address.' });
     }
 
     const issuer = oidcIssuer!;
+    const subject = claims.sub;
     const email = claims.email.toLowerCase();
     const displayName = typeof claims.name === 'string' && claims.name.trim()
       ? claims.name.trim().slice(0, 120)
       : email.slice(0, 120);
-    const client = await pool.connect();
-    let memberId: string | null = null;
-    let pendingSetupToken: string | null = null;
-    try {
-      await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(812337220)');
-      const existing = await client.query<{ id: string }>(
-        'SELECT id FROM household_members WHERE oidc_issuer = $1 AND oidc_subject = $2',
-        [issuer, claims.sub],
+
+    const outcome = transaction(db, () => {
+      const existing = get<{ id: string }>(
+        db,
+        'SELECT id FROM household_members WHERE oidc_issuer = ? AND oidc_subject = ?',
+        issuer,
+        subject,
       );
-      if (existing.rows[0]) {
-        memberId = existing.rows[0].id;
-      } else if (attempt.inviteTokenHash) {
-        const invitationResult = await client.query<{
-          householdId: string;
-          email: string | null;
-        }>(
-          `SELECT household_id AS "householdId", email
+      let memberId: string | null = existing?.id ?? null;
+      let pendingSetupToken: string | null = null;
+      let joinedHouseholdId: string | null = null;
+
+      if (!memberId && attempt.inviteTokenHash) {
+        const invitation = get<{ householdId: string; email: string | null }>(
+          db,
+          `SELECT household_id AS householdId, email
            FROM household_invitations
-           WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()
-           FOR UPDATE`,
-          [attempt.inviteTokenHash],
+           WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?`,
+          attempt.inviteTokenHash,
+          nowIso(),
         );
-        const invitation = invitationResult.rows[0];
         if (!invitation || (invitation.email && invitation.email.toLowerCase() !== email)) {
-          throw loginRequiredError();
+          throw new HttpError(403, 'Sign in with an invited household account to continue.');
         }
         memberId = randomUUID();
-        await client.query(
+        run(
+          db,
           `INSERT INTO household_members
              (id, household_id, display_name, daily_calorie_target, email, oidc_issuer, oidc_subject, role)
-           VALUES ($1, $2, $3, 2000, $4, $5, $6, 'member')`,
-          [memberId, invitation.householdId, displayName, email, issuer, claims.sub],
+           VALUES (?, ?, ?, 2000, ?, ?, ?, 'member')`,
+          memberId,
+          invitation.householdId,
+          displayName,
+          email,
+          issuer,
+          subject,
         );
-        await client.query(
-          'UPDATE household_invitations SET accepted_at = now() WHERE token_hash = $1',
-          [attempt.inviteTokenHash],
+        run(
+          db,
+          'UPDATE household_invitations SET accepted_at = ? WHERE token_hash = ?',
+          nowIso(),
+          attempt.inviteTokenHash,
         );
-      } else {
-        const householdExists = await client.query(
-          'SELECT 1 FROM household_members WHERE oidc_issuer IS NOT NULL LIMIT 1',
-        );
-        if (householdExists.rowCount) throw loginRequiredError();
-        await client.query('DELETE FROM oidc_pending_setups WHERE expires_at <= now()');
-        pendingSetupToken = randomBytes(32).toString('base64url');
-        await client.query(
+        joinedHouseholdId = invitation.householdId;
+      } else if (!memberId) {
+        if (hasHouseholdOwner(db)) {
+          throw new HttpError(403, 'Sign in with an invited household account to continue.');
+        }
+        run(db, 'DELETE FROM oidc_pending_setups WHERE expires_at <= ?', nowIso());
+        pendingSetupToken = newToken();
+        run(
+          db,
           `INSERT INTO oidc_pending_setups
              (token_hash, oidc_issuer, oidc_subject, email, display_name, expires_at)
-           VALUES ($1, $2, $3, $4, $5, now() + interval '30 minutes')
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (oidc_issuer, oidc_subject) DO UPDATE
-           SET token_hash = EXCLUDED.token_hash,
-               email = EXCLUDED.email,
-               display_name = EXCLUDED.display_name,
-               expires_at = EXCLUDED.expires_at,
-               created_at = now()`,
-          [hash(pendingSetupToken), issuer, claims.sub, email, displayName],
+           SET token_hash = excluded.token_hash,
+               email = excluded.email,
+               display_name = excluded.display_name,
+               expires_at = excluded.expires_at,
+               created_at = ?`,
+          hashToken(pendingSetupToken),
+          issuer,
+          subject,
+          email,
+          displayName,
+          isoAfter(pendingSetupDurationMs),
+          nowIso(),
         );
       }
       if (memberId) {
-        await client.query(
-          'DELETE FROM oidc_pending_setups WHERE oidc_issuer = $1 AND oidc_subject = $2',
-          [issuer, claims.sub],
-        );
+        run(db, 'DELETE FROM oidc_pending_setups WHERE oidc_issuer = ? AND oidc_subject = ?', issuer, subject);
       }
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      if (error instanceof Error && error.message === loginRequiredError().message) {
-        return reply.code(403).send({ error: error.message });
-      }
-      throw error;
-    } finally {
-      client.release();
-    }
+      return { memberId, pendingSetupToken, joinedHouseholdId };
+    });
 
-    if (pendingSetupToken) {
+    if (outcome.joinedHouseholdId) options.onMembersChanged?.(outcome.joinedHouseholdId);
+
+    if (outcome.pendingSetupToken) {
       void reply.clearCookie(sessionCookie, { path: '/' });
-      void reply.setCookie(setupCookie, pendingSetupToken, cookieOptions(30 * 60));
+      void reply.setCookie(setupCookie, outcome.pendingSetupToken, cookieOptions(pendingSetupDurationMs / 1000));
       return reply.redirect(new URL('/', publicBaseUrl!).href);
     }
 
-    if (!memberId) throw new Error('OIDC sign-in did not resolve to a household member or setup session.');
-    const sessionToken = randomBytes(32).toString('base64url');
-    const csrfToken = randomBytes(32).toString('base64url');
-    await pool.query(
-      `INSERT INTO portal_sessions (token_hash, member_id, csrf_token, expires_at)
-       VALUES ($1, $2, $3, now() + interval '14 days')`,
-      [hash(sessionToken), memberId, csrfToken],
-    );
-    void reply.clearCookie(setupCookie, { path: '/' });
-    void reply.setCookie(sessionCookie, sessionToken, cookieOptions(sessionDurationMs / 1000));
+    if (!outcome.memberId) throw new Error('OIDC sign-in did not resolve to a household member or setup session.');
+    startSession(db, reply, outcome.memberId);
     return reply.redirect(new URL('/', publicBaseUrl!).href);
   });
 
-  void app.post('/api/household-setup', async (request, reply) => {
+  app.post('/api/household-setup', async (request, reply) => {
     if (authMode !== 'oidc') return reply.code(404).send({ error: 'OIDC household setup is not enabled.' });
     if (request.headers.origin !== new URL(publicBaseUrl!).origin) {
       return reply.code(403).send({ error: 'Household setup must be submitted from this portal.' });
     }
 
-    const parsed = z.object({
-      code: z.string().trim().min(1).max(128),
-      householdName: z.string().trim().min(1).max(120),
-    }).safeParse(request.body);
+    const parsed = setupInput.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Enter a household name and the setup code.' });
     }
-
-    const setupCode = process.env.HOUSEHOLD_SETUP_CODE;
     if (!setupCode) return reply.code(503).send({ error: 'Household setup is not configured.' });
 
     const now = Date.now();
     const attemptState = setupCodeAttempts.get(request.ip);
     if (attemptState && attemptState.resetAt <= now) setupCodeAttempts.delete(request.ip);
     const currentAttempts = setupCodeAttempts.get(request.ip);
-    if (currentAttempts && currentAttempts.count >= 5) {
+    if (currentAttempts && currentAttempts.count >= setupAttemptLimit) {
       return reply.code(429).send({ error: 'Too many setup-code attempts. Wait a few minutes and try again.' });
     }
     if (!currentAttempts && setupCodeAttempts.size >= 1000) {
@@ -463,118 +436,85 @@ export function registerAuth(app: FastifyInstance, pool: Pool): void {
       if (oldestIp) setupCodeAttempts.delete(oldestIp);
     }
 
-    const submittedCodeHash = hash(parsed.data.code);
-    const expectedCodeHash = hash(setupCode);
-    if (!securelyEqual(submittedCodeHash, expectedCodeHash)) {
+    if (!securelyEqual(hashToken(parsed.data.code), hashToken(setupCode))) {
       setupCodeAttempts.set(request.ip, {
         count: (currentAttempts?.count ?? 0) + 1,
-        resetAt: currentAttempts?.resetAt ?? now + 5 * 60 * 1000,
+        resetAt: currentAttempts?.resetAt ?? now + setupAttemptWindowMs,
       });
       return reply.code(403).send({ error: 'The setup code is not valid.' });
     }
 
     const pendingToken = request.cookies[setupCookie];
-    if (!pendingToken) return reply.code(401).send({ error: 'Sign in or create an account before setting up the household.' });
+    if (!pendingToken) {
+      return reply.code(401).send({ error: 'Sign in or create an account before setting up the household.' });
+    }
 
-    const timeZone = process.env.HOUSEHOLD_TIME_ZONE ?? 'UTC';
-    if (!isValidTimeZone(timeZone)) throw new Error('HOUSEHOLD_TIME_ZONE must be a valid IANA time zone.');
-    const client = await pool.connect();
-    let memberId: string;
-    try {
-      await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(812337220)');
-      const pendingResult = await client.query<{
-        issuer: string;
-        subject: string;
-        email: string;
-        displayName: string;
-      }>(
-        `SELECT oidc_issuer AS issuer, oidc_subject AS subject, email,
-                display_name AS "displayName"
+    const memberId = transaction(db, () => {
+      const pending = get<{ issuer: string; subject: string; email: string; displayName: string }>(
+        db,
+        `SELECT oidc_issuer AS issuer, oidc_subject AS subject, email, display_name AS displayName
          FROM oidc_pending_setups
-         WHERE token_hash = $1 AND expires_at > now()
-         FOR UPDATE`,
-        [hash(pendingToken)],
+         WHERE token_hash = ? AND expires_at > ?`,
+        hashToken(pendingToken),
+        nowIso(),
       );
-      const pending = pendingResult.rows[0];
-      if (!pending) {
-        throw new HouseholdSetupError(401, 'Your setup session expired. Sign in again to continue.');
-      }
-
-      const householdExists = await client.query(
-        'SELECT 1 FROM household_members WHERE oidc_issuer IS NOT NULL LIMIT 1',
-      );
-      if (householdExists.rowCount) {
-        throw new HouseholdSetupError(409, 'The household has already been set up. Ask its owner for an invitation.');
+      if (!pending) throw new HttpError(401, 'Your setup session expired. Sign in again to continue.');
+      if (hasHouseholdOwner(db)) {
+        throw new HttpError(409, 'The household has already been set up. Ask its owner for an invitation.');
       }
 
       const householdId = randomUUID();
-      await client.query(
-        'INSERT INTO households (id, name, time_zone) VALUES ($1, $2, $3)',
-        [householdId, parsed.data.householdName, timeZone],
+      run(
+        db,
+        'INSERT INTO households (id, name, time_zone) VALUES (?, ?, ?)',
+        householdId,
+        parsed.data.householdName,
+        householdTimeZone,
       );
-      memberId = randomUUID();
-      await client.query(
+      const newMemberId = randomUUID();
+      run(
+        db,
         `INSERT INTO household_members
            (id, household_id, display_name, daily_calorie_target, email, oidc_issuer, oidc_subject, role)
-         VALUES ($1, $2, $3, 2000, $4, $5, $6, 'owner')`,
-        [memberId, householdId, pending.displayName, pending.email, pending.issuer, pending.subject],
+         VALUES (?, ?, ?, 2000, ?, ?, ?, 'owner')`,
+        newMemberId,
+        householdId,
+        pending.displayName,
+        pending.email,
+        pending.issuer,
+        pending.subject,
       );
-      await client.query('DELETE FROM oidc_pending_setups');
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      if (error instanceof HouseholdSetupError) {
-        return reply.code(error.statusCode).send({ error: error.message });
-      }
-      throw error;
-    } finally {
-      client.release();
-    }
+      run(db, 'DELETE FROM oidc_pending_setups');
+      return newMemberId;
+    });
 
     setupCodeAttempts.delete(request.ip);
-    const sessionToken = randomBytes(32).toString('base64url');
-    const csrfToken = randomBytes(32).toString('base64url');
-    await pool.query(
-      `INSERT INTO portal_sessions (token_hash, member_id, csrf_token, expires_at)
-       VALUES ($1, $2, $3, now() + interval '14 days')`,
-      [hash(sessionToken), memberId, csrfToken],
-    );
-    void reply.clearCookie(setupCookie, { path: '/' });
-    void reply.setCookie(sessionCookie, sessionToken, cookieOptions(sessionDurationMs / 1000));
+    startSession(db, reply, memberId);
     return reply.code(201).send({ created: true });
   });
 
-  void app.post('/auth/logout', async (request, reply) => {
+  app.post('/auth/logout', async (request, reply) => {
     const token = request.cookies[sessionCookie];
-    const context = await loadSession(pool, token);
-    const csrfToken = request.headers['x-csrf-token'];
-    if (context && (!context.csrfToken || typeof csrfToken !== 'string'
-      || !securelyEqual(csrfToken, context.csrfToken))) {
+    const context = loadSession(db, token);
+    if (context && !verifyCsrf(context, request)) {
       return reply.code(403).send({ error: 'The security token is missing or expired.' });
     }
-    if (token) await pool.query('DELETE FROM portal_sessions WHERE token_hash = $1', [hash(token)]);
+    if (token) run(db, 'DELETE FROM portal_sessions WHERE token_hash = ?', hashToken(token));
     void reply.clearCookie(sessionCookie, { path: '/' });
     return reply.code(204).send();
   });
 
-  void app.post('/api/invitations', async (request, reply) => {
-    const context = request.authContext;
+  app.post('/auth/logout-all', async (request, reply) => {
+    if (authMode === 'development') return reply.code(204).send();
+    const context = loadSession(db, request.cookies[sessionCookie]);
     if (!context) return reply.code(401).send({ error: 'Sign in to continue.' });
-    if (context.role !== 'owner') return reply.code(403).send({ error: 'Only household owners can invite members.' });
-    if (authMode !== 'oidc') return reply.code(409).send({ error: 'Invitations require OIDC authentication.' });
-
-    const parsed = z.object({ email: z.string().email().max(254).optional() }).safeParse(request.body);
-    if (!parsed.success) return reply.code(400).send({ error: 'Enter a valid email address.' });
-    const token = randomBytes(32).toString('base64url');
-    await pool.query(
-      `INSERT INTO household_invitations
-         (token_hash, household_id, created_by_member_id, email, expires_at)
-       VALUES ($1, $2, $3, $4, now() + interval '7 days')`,
-      [hash(token), context.householdId, context.memberId, parsed.data.email?.toLowerCase() ?? null],
-    );
-    const inviteUrl = new URL('/auth/login', publicBaseUrl!);
-    inviteUrl.searchParams.set('invite', token);
-    return reply.code(201).send({ inviteUrl: inviteUrl.href });
+    if (!verifyCsrf(context, request)) {
+      return reply.code(403).send({ error: 'The security token is missing or expired.' });
+    }
+    run(db, 'DELETE FROM portal_sessions WHERE member_id = ?', context.memberId);
+    void reply.clearCookie(sessionCookie, { path: '/' });
+    return reply.code(204).send();
   });
+
+  return { authMode, publicBaseUrl };
 }

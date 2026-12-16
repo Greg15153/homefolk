@@ -1,9 +1,22 @@
-import type { HouseholdTask, WorkoutExercise } from './portal-models.js';
+import type { HouseholdTask, Meal, PlanEntry, Slot, TaskStatus } from './portal-models.js';
+
+export const slots: readonly Slot[] = ['breakfast', 'lunch', 'dinner'];
+export const slotLabels: Record<Slot, string> = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner' };
+export const taskStatuses: readonly TaskStatus[] = ['todo', 'in_progress', 'done'];
+export const taskStatusLabels: Record<TaskStatus, string> = { todo: 'To do', in_progress: 'In progress', done: 'Done' };
+export const weekdayLabels = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+export const workoutWeekdayOrder = [1, 2, 3, 4, 5, 6, 0] as const;
 
 export function mondayOf(date: Date): Date {
   const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate());
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   return monday;
+}
+
+export function addDays(date: Date, days: number): Date {
+  const shifted = new Date(date);
+  shifted.setDate(shifted.getDate() + days);
+  return shifted;
 }
 
 export function dateKey(date: Date): string {
@@ -13,10 +26,31 @@ export function dateKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function escapeHtml(value: unknown): string {
-  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[character] ?? character);
+export function parseDateKey(key: string): Date {
+  return new Date(`${key}T00:00:00`);
+}
+
+export function formatQuantity(quantity: number): string {
+  return Number.isInteger(quantity) ? quantity.toString() : Number(quantity.toFixed(2)).toString();
+}
+
+export function formatDate(value: string, options: Intl.DateTimeFormatOptions): string {
+  return parseDateKey(value).toLocaleDateString(undefined, options);
+}
+
+export function caloriesForDate(
+  entries: readonly PlanEntry[],
+  meals: readonly Meal[],
+  memberId: string,
+  date: string,
+): number {
+  return entries
+    .filter((entry) => entry.date === date)
+    .reduce((sum, entry) => {
+      const meal = meals.find((item) => item.id === entry.mealId);
+      const portion = entry.portions.find((item) => item.memberId === memberId);
+      return sum + (meal && portion ? meal.caloriesPerServing * portion.servings : 0);
+    }, 0);
 }
 
 export function taskDecoration(task: Pick<HouseholdTask, 'title' | 'description'>): string {
@@ -38,27 +72,10 @@ export function memberInitials(displayName: string | null): string {
   return displayName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]!.toUpperCase()).join('');
 }
 
-export function ingredientRow(): string {
-  return `<div class="ingredient-row">
-    <label>Amount<input name="ingredient-quantity" type="number" min="0" max="10000" step="any" placeholder="1"></label>
-    <label>Unit<input name="ingredient-unit" list="ingredient-units" maxlength="32" placeholder="can"></label>
-    <label class="ingredient-name">Ingredient<input name="ingredient-name" maxlength="120" placeholder="Tomatoes"></label>
-    <label>Variation <span>(optional)</span><input name="ingredient-variant" maxlength="120" placeholder="chopped, whole…"></label>
-    <button type="button" class="row-remove" data-remove-ingredient aria-label="Remove ingredient">×</button>
-  </div>`;
+export function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
 
-export function stepRow(number: number): string {
-  return `<div class="step-row"><span class="step-number">${number}</span><textarea name="step" rows="2" maxlength="2000" placeholder="Describe this step…"></textarea><button type="button" class="row-remove" data-remove-step aria-label="Remove step">×</button></div>`;
-}
-
-export function workoutExerciseRow(exercise?: WorkoutExercise): string {
-  return `<div class="workout-exercise-row">
-    <label class="workout-exercise-name">Exercise<input name="workoutExerciseName" maxlength="120" value="${escapeHtml(exercise?.name ?? '')}" placeholder="e.g. Goblet squat" required></label>
-    <label>Sets<input name="workoutExerciseSets" type="number" min="1" max="100" step="1" value="${exercise?.sets ?? 3}" required></label>
-    <label>Reps<input name="workoutExerciseReps" type="number" min="1" max="1000" step="1" value="${exercise?.reps ?? 10}" required></label>
-    <label>Weight<input name="workoutExerciseWeight" type="number" min="0" max="2000" step="0.5" value="${exercise?.weight ?? 0}" required></label>
-    <label class="workout-exercise-focus">Focus tags <span>(optional, comma-separated)</span><input name="workoutExerciseFocus" maxlength="400" value="${escapeHtml(exercise?.focusTags.join(', ') ?? '')}" placeholder="Knee, cardio, hip…"></label>
-    <button type="button" class="row-remove" data-remove-workout-exercise aria-label="Remove exercise">×</button>
-  </div>`;
+export function safeHttpUrl(value: string | null): string | null {
+  return value && /^https?:\/\//i.test(value) ? value : null;
 }

@@ -1,68 +1,52 @@
-# Linux deployment
+# Household Portal — Linux deployment
 
-This bundle runs the portal, its PostgreSQL database, and a scheduled database-backup service with Docker Compose. Google handles sign-in directly.
+One self-contained tarball: the portal image (API + web app + SQLite), an optional Caddy HTTPS proxy image, and `compose.yaml`. The server does not need internet access except to reach Google for sign-in (and Let's Encrypt if you use the bundled Caddy with a public domain).
 
 ## Requirements
 
-- Docker Engine with the Docker Compose plugin
-- A Google OAuth web client
-- A DNS name and HTTPS reverse proxy on the server
+- Docker Engine with the Compose plugin
+- A Google OAuth client (type **Web application**)
+- A DNS name served over **HTTPS** (session cookies are Secure). Either bring your own reverse proxy, or use the bundled Caddy.
 
-The Compose file binds the portal to `127.0.0.1:8080` by default. Configure your HTTPS reverse proxy to forward the portal domain to `http://127.0.0.1:8080`. Do not expose the portal over plain HTTP: production session cookies are Secure.
-
-## Configure Google sign-in
-
-1. In Google Cloud Console, configure the OAuth consent screen and create an OAuth client ID for a **Web application**.
-2. Set its authorized redirect URI to exactly `https://<your-portal-domain>/auth/callback`.
-3. Copy `.env.example` to `.env` and set `PUBLIC_BASE_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_REDIRECT_URI` to match. The default issuer is `https://accounts.google.com`.
-4. Generate new secrets for `POSTGRES_PASSWORD` and `HOUSEHOLD_SETUP_CODE`:
-
-   ```sh
-   openssl rand -hex 32
-   ```
-
-   Use one generated value for each variable. Keep `.env` private:
-
-   ```sh
-   chmod 600 .env
-   ```
-
-The setup code is required to create the first household owner. Sign in with Google, then enter the code and household name. After the household has been created, the code cannot be used to claim it again.
-
-## Start the portal
-
-From the extracted bundle directory:
+## Install
 
 ```sh
-docker compose up -d --build
-docker compose ps
-docker compose logs -f api
+tar -xzf household-portal-<version>.tar.gz
+cd household-portal-<version>
+./install.sh          # loads the images, creates .env with a generated setup code
+nano .env             # PUBLIC_BASE_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET (+ time zone)
+./install.sh          # starts the portal
 ```
 
-The API applies database migrations at startup. PostgreSQL data is stored in the Compose-managed `postgres-data` volume. `docker compose down` stops and removes the containers but keeps that volume. **Do not use `docker compose down -v`** unless you intentionally want to erase the database.
+Google Cloud Console: create an OAuth client ID for a **Web application** and register the redirect URI exactly as `https://<your-domain>/auth/callback`.
 
-## Backups and restore
+Open `PUBLIC_BASE_URL`, choose **Get started**, sign in with Google, then enter the setup code from `.env` and a household name. That account becomes the owner. The setup code stops working once the household exists. Owners invite other members from the **Members** page.
 
-The backup service creates an initial dump when it starts, then runs nightly at `02:00 UTC` by default. Compressed PostgreSQL custom-format dumps are written to `./backups`, with 14 days retained. Set `BACKUP_SCHEDULE` (standard five-field cron syntax) or `BACKUP_RETENTION_DAYS` in `.env` to change this. Set `BACKUP_UID` and `BACKUP_GID` to the Linux user/group IDs that should own the backup files; the defaults are `1000`.
+### HTTPS
 
-Backups stay on this server. Copy `./backups` to separate storage for off-site protection. Dumps contain household data and should be kept private.
+- **Your own proxy** (nginx, Traefik, Tailscale Serve, …): forward your domain to `http://127.0.0.1:8080` (`PORTAL_PORT`). Keep WebSocket/SSE buffering off for `/api/events`.
+- **Bundled Caddy**: in `.env` set `COMPOSE_PROFILES=tls` and `PORTAL_DOMAIN=home.example.com`, then `docker compose up -d`. Ports 80/443 must reach this machine. For a LAN-only name without public DNS use `CADDY_TLS=internal` (Caddy's private CA; install its root certificate on your devices).
 
-To restore a dump, stop the API so it cannot write during the restore, then run:
+## Data and backups
+
+Everything lives in `./data` next to `compose.yaml`: the SQLite database (`household.db`, plus `-wal`/`-shm` while running) and `./data/backups`. The app takes a consistent online backup at start-up and daily at `BACKUP_HOUR_UTC`, keeping `BACKUP_RETENTION_DAYS` days. Copy `./data/backups` to other storage for off-site protection; backups contain all household data.
+
+Restore (replaces the current database; keep a copy first):
 
 ```sh
-docker compose stop api
-./deploy/restore.sh ./backups/household-YYYYMMDDTHHMMSSZ.dump
-docker compose start api
+./restore.sh data/backups/household-YYYYMMDDTHHMMSSZ.db
 ```
-
-The restore replaces the current database contents. Keep a copy of the current backup before restoring.
 
 ## Updating
 
-After replacing the application files with a newer bundle, rebuild and restart:
+Extract the new bundle over the old directory (keep `.env` and `data/`) and run `./install.sh`. It loads the new images and recreates the container; database migrations run on start. Older images stay tagged by version for rollback (`PORTAL_VERSION=<old-version> docker compose up -d`).
+
+## Operations
 
 ```sh
-docker compose up -d --build
+docker compose ps
+docker compose logs -f app
+docker compose down        # stops; ./data is kept
 ```
 
-Database migrations run automatically. Keep the PostgreSQL image on the same major version when updating the bundle; PostgreSQL major upgrades require a separate data-upgrade procedure.
+The container runs as the user in `PORTAL_UID`/`PORTAL_GID` with a read-only root filesystem and no extra capabilities.

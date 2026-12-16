@@ -12,9 +12,11 @@
     "aspire:build": "tsc -p tsconfig.apphost.json",
     "aspire:dev": "tsc --watch -p tsconfig.apphost.json",
     "lint": "eslint apphost.mts apps/api/src apps/web/src",
+    "typecheck": "npm --prefix apps/api run typecheck && npm --prefix apps/web run typecheck",
     "dev": "npm run lint && aspire run",
     "build": "npm run aspire:build && npm --prefix apps/api run build && npm --prefix apps/web run build",
-    "test": "npm --prefix apps/api test && npm --prefix apps/web test"
+    "test": "npm --prefix apps/api test && npm --prefix apps/web test",
+    "package": "./scripts/package.sh"
   },
   "dependencies": {
     "vscode-jsonrpc": "^8.2.0"

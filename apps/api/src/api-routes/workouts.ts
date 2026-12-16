@@ -1,194 +1,241 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { Pool } from 'pg';
-import { z } from 'zod';
+import { householdToday, requireAuth } from '../context.js';
+import { all, get, nowIso, run, transaction, type Db } from '../db.js';
 import { isCalendarDate, isDateOnOrBefore } from '../domain.js';
-import { completedWorkouts, createdWorkoutRoutines, getHouseholdDate, getHouseholdId, insertWorkoutExercises, updatedWorkoutRoutines, workoutActiveInput, workoutCompletionInput, workoutRoutineInput } from './definitions.js';
+import { HttpError } from '../errors.js';
+import { completedWorkouts, createdWorkoutRoutines, updatedWorkoutRoutines } from '../metrics.js';
+import {
+  historyCursorQuery,
+  idParams,
+  workoutActiveInput,
+  workoutCompletionInput,
+  workoutRoutineInput,
+  type WorkoutRoutineInput,
+} from '../schemas.js';
 
-export function registerWorkoutRoutes(app: FastifyInstance, pool: Pool): void {
+function insertWorkoutExercises(db: Db, routineId: string, exercises: WorkoutRoutineInput['exercises']): void {
+  for (const [index, exercise] of exercises.entries()) {
+    run(
+      db,
+      `INSERT INTO workout_exercises (id, routine_id, position, name, sets, reps, weight, focus_tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      randomUUID(), routineId, index + 1, exercise.name, exercise.sets, exercise.reps, exercise.weight,
+      JSON.stringify(exercise.focusTags),
+    );
+  }
+}
+
+const scheduledOnDate = "CAST(strftime('%w', ?) AS INTEGER) IN (SELECT value FROM json_each(r.schedule_days))";
+
+export function registerWorkoutRoutes(app: FastifyInstance, db: Db): void {
+  app.get('/api/workout-routines', async (request) => {
+    const context = requireAuth(request);
+    const today = householdToday(context);
+    const routines = all<{ isActive: number; scheduleDays: string; exercises: string } & Record<string, unknown>>(
+      db,
+      `SELECT r.id, r.name, r.member_id AS memberId, m.display_name AS memberName,
+              r.schedule_days AS scheduleDays, r.weight_unit AS weightUnit, r.is_active AS isActive,
+              COALESCE((
+                SELECT json_group_array(json_object(
+                  'id', e.id, 'name', e.name, 'sets', e.sets, 'reps', e.reps,
+                  'weight', e.weight, 'focusTags', json(e.focus_tags)
+                ) ORDER BY e.position)
+                FROM workout_exercises e WHERE e.routine_id = r.id
+              ), '[]') AS exercises
+       FROM workout_routines r
+       JOIN household_members m ON m.id = r.member_id
+       WHERE r.household_id = ? AND r.member_id = ?
+       ORDER BY m.display_name, r.name`,
+      context.householdId,
+      context.memberId,
+    ).map((row) => ({
+      ...row,
+      scheduleDays: JSON.parse(row.scheduleDays) as number[],
+      isActive: Boolean(row.isActive),
+      exercises: JSON.parse(row.exercises) as unknown[],
+    }));
+    const todayCompletions = all<{ routineId: string }>(
+      db,
+      `SELECT routine_id AS routineId FROM workout_completions
+       WHERE household_id = ? AND member_id = ? AND scheduled_date = ? AND routine_id IS NOT NULL`,
+      context.householdId,
+      context.memberId,
+      today,
+    ).map((row) => row.routineId);
+    return { routines, todayCompletions };
+  });
+
   app.post('/api/workout-routines', async (request, reply) => {
-    const householdId = getHouseholdId(request);
+    const { householdId, memberId } = requireAuth(request);
     const parsed = workoutRoutineInput.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid workout plan.' });
     }
     const workout = parsed.data;
-    const memberId = request.authContext!.memberId;
-  
-    const client = await pool.connect();
     const id = randomUUID();
-    try {
-      await client.query('BEGIN');
-      await client.query(
-        `INSERT INTO workout_routines
-           (id, household_id, member_id, name, schedule_days, weight_unit)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [id, householdId, memberId, workout.name, workout.scheduleDays, workout.weightUnit],
+
+    transaction(db, () => {
+      run(
+        db,
+        `INSERT INTO workout_routines (id, household_id, member_id, name, schedule_days, weight_unit)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        id, householdId, memberId, workout.name, JSON.stringify(workout.scheduleDays), workout.weightUnit,
       );
-      await insertWorkoutExercises(client, id, workout.exercises);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-  
+      insertWorkoutExercises(db, id, workout.exercises);
+    });
+
     createdWorkoutRoutines.add(1, { weightUnit: workout.weightUnit });
     return reply.code(201).send({ id });
   });
 
   app.put('/api/workout-routines/:id', async (request, reply) => {
-    const householdId = getHouseholdId(request);
-    const params = z.object({ id: z.string().min(1) }).safeParse(request.params);
+    const { householdId, memberId } = requireAuth(request);
+    const params = idParams.safeParse(request.params);
     const parsed = workoutRoutineInput.safeParse(request.body);
     if (!params.success || !parsed.success) {
-      return reply.code(400).send({ error: parsed.success ? 'A workout plan ID is required.' : parsed.error.issues[0]?.message ?? 'Invalid workout plan.' });
+      return reply.code(400).send({
+        error: parsed.success ? 'A workout plan ID is required.' : parsed.error.issues[0]?.message ?? 'Invalid workout plan.',
+      });
     }
     const workout = parsed.data;
-    const memberId = request.authContext!.memberId;
-  
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const updated = await client.query(
+
+    transaction(db, () => {
+      const updated = run(
+        db,
         `UPDATE workout_routines
-         SET name = $1, schedule_days = $2, weight_unit = $3, updated_at = now()
-         WHERE id = $4 AND household_id = $5 AND member_id = $6`,
-        [workout.name, workout.scheduleDays, workout.weightUnit, params.data.id, householdId, memberId],
+         SET name = ?, schedule_days = ?, weight_unit = ?, updated_at = ?
+         WHERE id = ? AND household_id = ? AND member_id = ?`,
+        workout.name, JSON.stringify(workout.scheduleDays), workout.weightUnit, nowIso(),
+        params.data.id, householdId, memberId,
       );
-      if (!updated.rowCount) {
-        await client.query('ROLLBACK');
-        return reply.code(404).send({ error: 'Workout plan not found.' });
-      }
-      await client.query('DELETE FROM workout_exercises WHERE routine_id = $1', [params.data.id]);
-      await insertWorkoutExercises(client, params.data.id, workout.exercises);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-  
+      if (!updated.changes) throw new HttpError(404, 'Workout plan not found.');
+      run(db, 'DELETE FROM workout_exercises WHERE routine_id = ?', params.data.id);
+      insertWorkoutExercises(db, params.data.id, workout.exercises);
+    });
+
     updatedWorkoutRoutines.add(1, { action: 'edited' });
     return reply.code(204).send();
   });
 
   app.patch('/api/workout-routines/:id', async (request, reply) => {
-    const householdId = getHouseholdId(request);
-    const params = z.object({ id: z.string().min(1) }).safeParse(request.params);
+    const { householdId, memberId } = requireAuth(request);
+    const params = idParams.safeParse(request.params);
     const parsed = workoutActiveInput.safeParse(request.body);
     if (!params.success || !parsed.success) {
       return reply.code(400).send({ error: 'Choose a valid workout plan state.' });
     }
-    const result = await pool.query(
-      `UPDATE workout_routines SET is_active = $1, updated_at = now()
-       WHERE id = $2 AND household_id = $3 AND member_id = $4`,
-      [parsed.data.active, params.data.id, householdId, request.authContext!.memberId],
+    const result = run(
+      db,
+      `UPDATE workout_routines SET is_active = ?, updated_at = ?
+       WHERE id = ? AND household_id = ? AND member_id = ?`,
+      parsed.data.active, nowIso(), params.data.id, householdId, memberId,
     );
-    if (!result.rowCount) return reply.code(404).send({ error: 'Workout plan not found.' });
+    if (!result.changes) return reply.code(404).send({ error: 'Workout plan not found.' });
     updatedWorkoutRoutines.add(1, { action: parsed.data.active ? 'resumed' : 'paused' });
     return reply.code(204).send();
   });
 
   app.delete('/api/workout-routines/:id', async (request, reply) => {
-    const householdId = getHouseholdId(request);
-    const params = z.object({ id: z.string().min(1) }).safeParse(request.params);
+    const { householdId, memberId } = requireAuth(request);
+    const params = idParams.safeParse(request.params);
     if (!params.success) return reply.code(400).send({ error: 'A workout plan ID is required.' });
-    const result = await pool.query(
-      'DELETE FROM workout_routines WHERE id = $1 AND household_id = $2 AND member_id = $3',
-      [params.data.id, householdId, request.authContext!.memberId],
+    const result = run(
+      db,
+      'DELETE FROM workout_routines WHERE id = ? AND household_id = ? AND member_id = ?',
+      params.data.id, householdId, memberId,
     );
-    if (!result.rowCount) return reply.code(404).send({ error: 'Workout plan not found.' });
+    if (!result.changes) return reply.code(404).send({ error: 'Workout plan not found.' });
     updatedWorkoutRoutines.add(1, { action: 'deleted' });
     return reply.code(204).send();
   });
 
   app.post('/api/workout-routines/:id/completions', async (request, reply) => {
-    const householdId = getHouseholdId(request);
-    const params = z.object({ id: z.string().min(1) }).safeParse(request.params);
+    const context = requireAuth(request);
+    const params = idParams.safeParse(request.params);
     const parsed = workoutCompletionInput.safeParse(request.body);
     if (!params.success || !parsed.success) {
-      return reply.code(400).send({ error: parsed.success ? 'A workout plan ID is required.' : parsed.error.issues[0]?.message ?? 'Invalid workout date.' });
+      return reply.code(400).send({
+        error: parsed.success ? 'A workout plan ID is required.' : parsed.error.issues[0]?.message ?? 'Invalid workout date.',
+      });
     }
-    const today = getHouseholdDate(request);
+    const today = householdToday(context);
     if (!isDateOnOrBefore(parsed.data.date, today)) {
       return reply.code(400).send({ error: 'A future workout cannot be marked complete.' });
     }
-  
-    const result = await pool.query(
-      `INSERT INTO workout_completions
-         (id, household_id, routine_id, member_id, member_name_snapshot,
-          routine_name_snapshot, scheduled_date, exercises_snapshot)
-       SELECT $1, r.household_id, r.id, r.member_id, m.display_name,
-              r.name, $3::date,
-              COALESCE((
-                SELECT jsonb_agg(jsonb_build_object(
-                  'name', e.name, 'sets', e.sets, 'reps', e.reps,
-                  'weight', e.weight::float8, 'weightUnit', r.weight_unit,
-                  'focusTags', e.focus_tags
-                ) ORDER BY e.position)
-                FROM workout_exercises e WHERE e.routine_id = r.id
-              ), '[]'::jsonb)
-       FROM workout_routines r
-       JOIN household_members m ON m.id = r.member_id
-       WHERE r.id = $2 AND r.household_id = $4 AND r.is_active
-         AND r.member_id = $5
-         AND EXTRACT(DOW FROM $3::date)::smallint = ANY(r.schedule_days)
-       ON CONFLICT (household_id, routine_id, scheduled_date) DO NOTHING
-       RETURNING id`,
-      [randomUUID(), params.data.id, parsed.data.date, householdId, request.authContext!.memberId],
-    );
-    if (result.rowCount) {
-      completedWorkouts.add(1);
-      return reply.code(204).send();
-    }
-  
-    const routine = await pool.query<{ isActive: boolean; scheduled: boolean }>(
-      `SELECT is_active AS "isActive",
-              EXTRACT(DOW FROM $2::date)::smallint = ANY(schedule_days) AS scheduled
-       FROM workout_routines
-       WHERE id = $1 AND household_id = $3 AND member_id = $4`,
-      [params.data.id, parsed.data.date, householdId, request.authContext!.memberId],
-    );
-    if (!routine.rows[0]) return reply.code(404).send({ error: 'Workout plan not found.' });
-    if (!routine.rows[0].isActive || !routine.rows[0].scheduled) {
-      return reply.code(409).send({ error: 'This workout is not scheduled for that date.' });
-    }
+    const { householdId, memberId } = context;
+    const date = parsed.data.date;
+
+    const created = transaction(db, () => {
+      const inserted = run(
+        db,
+        `INSERT INTO workout_completions
+           (id, household_id, routine_id, member_id, member_name_snapshot,
+            routine_name_snapshot, scheduled_date, completed_at, exercises_snapshot)
+         SELECT ?, r.household_id, r.id, r.member_id, m.display_name, r.name, ?, ?,
+                COALESCE((
+                  SELECT json_group_array(json_object(
+                    'name', e.name, 'sets', e.sets, 'reps', e.reps,
+                    'weight', e.weight, 'weightUnit', r.weight_unit,
+                    'focusTags', json(e.focus_tags)
+                  ) ORDER BY e.position)
+                  FROM workout_exercises e WHERE e.routine_id = r.id
+                ), '[]')
+         FROM workout_routines r
+         JOIN household_members m ON m.id = r.member_id
+         WHERE r.id = ? AND r.household_id = ? AND r.is_active = 1 AND r.member_id = ?
+           AND ${scheduledOnDate}
+         ON CONFLICT (household_id, routine_id, scheduled_date) DO NOTHING`,
+        randomUUID(), date, nowIso(), params.data.id, householdId, memberId, date,
+      );
+      if (inserted.changes) return true;
+
+      const routine = get<{ isActive: number; scheduled: number }>(
+        db,
+        `SELECT r.is_active AS isActive, ${scheduledOnDate} AS scheduled
+         FROM workout_routines r
+         WHERE r.id = ? AND r.household_id = ? AND r.member_id = ?`,
+        date, params.data.id, householdId, memberId,
+      );
+      if (!routine) throw new HttpError(404, 'Workout plan not found.');
+      if (!routine.isActive || !routine.scheduled) {
+        throw new HttpError(409, 'This workout is not scheduled for that date.');
+      }
+      return false;
+    });
+
+    if (created) completedWorkouts.add(1);
     return reply.code(204).send();
   });
 
   app.get('/api/workouts/history', async (request, reply) => {
-    const householdId = getHouseholdId(request);
-    const parsed = z.object({
-      beforeDate: z.string().optional(),
-      beforeId: z.string().optional(),
-    }).safeParse(request.query);
+    const { householdId, memberId } = requireAuth(request);
+    const parsed = historyCursorQuery.safeParse(request.query);
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid workout history cursor.' });
     const { beforeDate, beforeId } = parsed.data;
     if ((beforeDate && !isCalendarDate(beforeDate)) || Boolean(beforeDate) !== Boolean(beforeId)) {
       return reply.code(400).send({ error: 'Provide a valid workout date and completion ID together.' });
     }
-  
-    const result = await pool.query(
-      `SELECT id, routine_id AS "routineId", member_name_snapshot AS "memberName",
-              routine_name_snapshot AS "routineName", scheduled_date::text AS date,
-              completed_at AS "completedAt", exercises_snapshot AS exercises
+
+    const rows = all<{ date: string; id: string; exercises: string } & Record<string, unknown>>(
+      db,
+      `SELECT id, routine_id AS routineId, member_name_snapshot AS memberName,
+              routine_name_snapshot AS routineName, scheduled_date AS date,
+              completed_at AS completedAt, exercises_snapshot AS exercises
        FROM workout_completions
-       WHERE household_id = $1
-         AND member_id = $2
-         AND ($3::date IS NULL OR (scheduled_date, id) < ($3::date, $4::text))
+       WHERE household_id = ? AND member_id = ?
+         ${beforeDate ? 'AND (scheduled_date, id) < (?, ?)' : ''}
        ORDER BY scheduled_date DESC, id DESC
        LIMIT 31`,
-      [householdId, request.authContext!.memberId, beforeDate ?? null, beforeId ?? null],
+      householdId,
+      memberId,
+      ...(beforeDate ? [beforeDate, beforeId] : []),
     );
-    const hasMore = result.rows.length > 30;
-    const entries = result.rows.slice(0, 30);
+    const entries = rows.slice(0, 30).map((row) => ({ ...row, exercises: JSON.parse(row.exercises) as unknown[] }));
     const last = entries.at(-1);
-    return reply.send({
+    return {
       entries,
-      nextCursor: hasMore && last ? { beforeDate: last.date, beforeId: last.id } : null,
-    });
+      nextCursor: rows.length > 30 && last ? { beforeDate: last.date, beforeId: last.id } : null,
+    };
   });
 }

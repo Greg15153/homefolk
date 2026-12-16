@@ -1,3 +1,5 @@
+import type { Scope } from './scopes.js';
+
 export interface EventStreamResponse {
   write(chunk: string): boolean;
   end(): void;
@@ -12,7 +14,8 @@ interface Subscriber {
   response: EventStreamResponse;
 }
 
-const invalidationEvent = 'event: invalidate\ndata: {"type":"household-updated"}\n\n';
+const invalidationEvent = (scopes: readonly Scope[]): string =>
+  `event: invalidate\ndata: ${JSON.stringify({ scopes })}\n\n`;
 
 export class HouseholdEventHub {
   private readonly subscribers = new Map<string, Set<Subscriber>>();
@@ -28,30 +31,34 @@ export class HouseholdEventHub {
     const subscriber = { memberId, displayName, clientId, response };
     householdSubscribers.add(subscriber);
     this.subscribers.set(householdId, householdSubscribers);
-    this.publishPresence(householdId, householdSubscribers);
+    this.publishPresence(householdSubscribers);
 
+    let unsubscribed = false;
     return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
       householdSubscribers.delete(subscriber);
-      if (householdSubscribers.size === 0) {
+      if (householdSubscribers.size > 0) {
+        this.publishPresence(householdSubscribers);
+      } else if (this.subscribers.get(householdId) === householdSubscribers) {
         this.subscribers.delete(householdId);
-      } else {
-        this.publishPresence(householdId, householdSubscribers);
       }
     };
   }
 
-  publish(householdId: string, sourceClientId: string | null): void {
+  publish(householdId: string, sourceClientId: string | null, scopes: readonly Scope[]): void {
     const householdSubscribers = this.subscribers.get(householdId);
-    if (!householdSubscribers) return;
+    if (!householdSubscribers || scopes.length === 0) return;
+    const event = invalidationEvent(scopes);
 
     for (const subscriber of householdSubscribers) {
       if (subscriber.clientId === sourceClientId && sourceClientId !== null) continue;
       if (subscriber.response.destroyed || subscriber.response.writableEnded) continue;
-      subscriber.response.write(invalidationEvent);
+      subscriber.response.write(event);
     }
   }
 
-  private publishPresence(householdId: string, householdSubscribers: Set<Subscriber>): void {
+  private publishPresence(householdSubscribers: Set<Subscriber>): void {
     const members = new Map<string, string>();
     for (const subscriber of householdSubscribers) {
       if (!subscriber.response.destroyed && !subscriber.response.writableEnded) {
@@ -65,6 +72,15 @@ export class HouseholdEventHub {
         .filter(([memberId]) => memberId !== subscriber.memberId)
         .map(([, displayName]) => displayName);
       subscriber.response.write(`event: presence\ndata: ${JSON.stringify({ members: otherMembers })}\n\n`);
+    }
+  }
+
+  disconnectMember(householdId: string, memberId: string): void {
+    const householdSubscribers = this.subscribers.get(householdId);
+    if (!householdSubscribers) return;
+    for (const subscriber of [...householdSubscribers]) {
+      if (subscriber.memberId !== memberId) continue;
+      if (!subscriber.response.destroyed && !subscriber.response.writableEnded) subscriber.response.end();
     }
   }
 

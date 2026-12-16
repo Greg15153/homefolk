@@ -1,10 +1,9 @@
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
-import { PgInstrumentation } from '@opentelemetry/instrumentation-pg';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 
 if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
   const sdk = new NodeSDK({
-    instrumentations: [new HttpInstrumentation(), new PgInstrumentation()],
+    instrumentations: [new HttpInstrumentation()],
   });
   await sdk.start();
 

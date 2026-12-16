@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createBuilder } from './.aspire/modules/aspire.mjs';
 
@@ -12,7 +12,7 @@ const portalRunMode =
 const authMode = process.env.AUTH_MODE ?? 'oidc';
 const webPort = Number(process.env.WEB_PORT ?? 5173);
 const apiPort = Number(process.env.API_PORT ?? 3001);
-const useContainers = portalRunMode === 'container';
+const useContainer = portalRunMode === 'container';
 
 if (portalRunMode !== 'development' && portalRunMode !== 'container') {
   throw new Error('PORTAL_RUN_MODE must be either "development" or "container".');
@@ -27,8 +27,9 @@ if (authMode === 'oidc' && nodeEnvironment === 'production' && !process.env.HOUS
   throw new Error('HOUSEHOLD_SETUP_CODE must be set for OIDC household onboarding in production.');
 }
 
+const browserPort = useContainer ? apiPort : webPort;
 const defaultPublicBaseUrl =
-  process.env.PUBLIC_BASE_URL ?? (nodeEnvironment === 'production' ? '' : `http://localhost:${webPort}`);
+  process.env.PUBLIC_BASE_URL ?? (nodeEnvironment === 'production' ? '' : `http://localhost:${browserPort}`);
 const publicBaseUrl = await builder
   .addParameter('public-base-url', { value: defaultPublicBaseUrl })
   .withDescription('Browser-facing URL used by the portal.');
@@ -43,39 +44,34 @@ const oidcRedirectUri = await builder
   })
   .withDescription('Authorized callback URI configured in Google Cloud.');
 
-const postgres = await builder.addPostgres('postgres').withDataVolume();
-const portalDatabase = await postgres.addDatabase('household');
+const dataDirectory = fileURLToPath(new URL('./data/', import.meta.url));
+mkdirSync(dataDirectory, { recursive: true });
 
-const apiResource = useContainers
+const apiResource = useContainer
   ? await builder
-    .addContainer('api', 'household-api')
-    .withDockerfile('.', { dockerfilePath: 'apps/api/Dockerfile' })
+    .addContainer('api', 'household-portal')
+    .withDockerfile('.', { dockerfilePath: 'Dockerfile' })
+    .withVolume('/data', { name: 'household-portal-data' })
   : await builder
     .addJavaScriptApp('api', './apps/api', { runScriptName: 'dev' })
-    .withEndpointProxySupport(false);
-const apiPortInApp = useContainers ? 3000 : apiPort;
+    .withEndpointProxySupport(false)
+    .withEnvironment('DATABASE_PATH', `${dataDirectory}household.db`);
+const apiPortInApp = useContainer ? 3001 : apiPort;
 const api = await apiResource
   .withHttpEndpoint({ name: 'http', port: apiPort, targetPort: apiPortInApp })
-  .withEnvironment('DATABASE_URL', await portalDatabase.uriExpression())
   .withEnvironment('PORT', String(apiPortInApp))
   .withEnvironment('NODE_ENV', nodeEnvironment)
   .withEnvironment('AUTH_MODE', authMode)
   .withEnvironment('PUBLIC_BASE_URL', publicBaseUrl)
   .withEnvironment('OIDC_ISSUER', oidcIssuer)
   .withEnvironment('OIDC_REDIRECT_URI', oidcRedirectUri)
-  .withEnvironment(
-    'OIDC_INTERNAL_BASE_URL',
-    process.env.OIDC_INTERNAL_BASE_URL ?? '',
-  )
-  .withEnvironment('SESSION_COOKIE_SECURE', process.env.SESSION_COOKIE_SECURE ?? '')
   .withEnvironment('OTEL_SERVICE_NAME', 'household-api')
   .withEnvironment('OTEL_EXPORTER_OTLP_ENDPOINT', process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? '')
   .withEnvironment('OTEL_EXPORTER_OTLP_PROTOCOL', process.env.OTEL_EXPORTER_OTLP_PROTOCOL ?? 'http/protobuf')
   .withEnvironment('OTEL_METRICS_EXPORTER', process.env.OTEL_METRICS_EXPORTER ?? 'otlp')
   .withEnvironment('OTEL_LOGS_EXPORTER', process.env.OTEL_LOGS_EXPORTER ?? 'otlp')
   .withEnvironment('OTEL_TRACES_EXPORTER', process.env.OTEL_TRACES_EXPORTER ?? 'otlp')
-  .withEnvironment('OTEL_EXPORTER_OTLP_HEADERS', process.env.OTEL_EXPORTER_OTLP_HEADERS ?? '')
-  .waitFor(portalDatabase);
+  .withEnvironment('OTEL_EXPORTER_OTLP_HEADERS', process.env.OTEL_EXPORTER_OTLP_HEADERS ?? '');
 
 if (authMode === 'oidc') {
   const oidcClientId = await builder
@@ -106,22 +102,15 @@ if (authMode === 'oidc') {
   await api.withEnvironment('HOUSEHOLD_SETUP_CODE_GENERATED', setupCodeGenerated ? 'true' : 'false');
 }
 
-const webResource = useContainers
-  ? await builder
-    .addContainer('web', 'household-web')
-    .withDockerfile('.', { dockerfilePath: 'apps/web/Dockerfile' })
-  : await builder
+if (!useContainer) {
+  await builder
     .addViteApp('web', './apps/web', { runScriptName: 'dev' })
-    .withEndpointProxySupport(false);
-const web = await webResource
-  .withHttpEndpoint({ name: 'http', port: webPort, targetPort: useContainers ? 8080 : webPort })
-  .withEnvironment('API_URL', useContainers ? 'http://api:3000' : `http://localhost:${apiPort}`)
-  .withEnvironment('PORT', String(webPort))
-  .withEnvironment('PUBLIC_BASE_URL', publicBaseUrl)
-  .withEnvironment('OTEL_SERVICE_NAME', 'household-web')
-  .withEnvironment('OTEL_EXPORTER_OTLP_ENDPOINT', process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? '')
-  .waitFor(api);
-
-void web;
+    .withEndpointProxySupport(false)
+    .withHttpEndpoint({ name: 'http', port: webPort, targetPort: webPort })
+    .withEnvironment('API_URL', `http://localhost:${apiPort}`)
+    .withEnvironment('PORT', String(webPort))
+    .withEnvironment('PUBLIC_BASE_URL', publicBaseUrl)
+    .waitFor(api);
+}
 
 await builder.build().run();

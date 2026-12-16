@@ -13,8 +13,8 @@ const household = {
     name: 'Test Household',
     memberId: 'member-1',
     members: [
-      { id: 'member-1', displayName: 'Alex', dailyCalorieTarget: 2000 },
-      { id: 'member-2', displayName: 'Sam', dailyCalorieTarget: 1800 },
+      { id: 'member-1', displayName: 'Alex', dailyCalorieTarget: 2000, role: 'owner', email: null },
+      { id: 'member-2', displayName: 'Sam', dailyCalorieTarget: 1800, role: 'member', email: null },
     ],
   },
   meals: [{
@@ -184,8 +184,20 @@ test.beforeEach(async ({ page }) => {
           csrfToken: null,
         },
       });
-    } else if (path === '/api/bootstrap') {
-      await route.fulfill({ json: { ...household, tasks, chores, workoutRoutines, todayWorkoutCompletions } });
+    } else if (path === '/api/members') {
+      await route.fulfill({ json: household.household.members });
+    } else if (path === '/api/meals' && route.request().method() === 'GET') {
+      await route.fulfill({ json: household.meals });
+    } else if (path === '/api/plan-entries' && route.request().method() === 'GET') {
+      await route.fulfill({ json: [] });
+    } else if (path === '/api/shopping-list' && route.request().method() === 'GET') {
+      await route.fulfill({ json: [] });
+    } else if (path === '/api/household/tasks' && route.request().method() === 'GET') {
+      await route.fulfill({ json: tasks });
+    } else if (path === '/api/household/chores' && route.request().method() === 'GET') {
+      await route.fulfill({ json: chores });
+    } else if (path === '/api/workout-routines' && route.request().method() === 'GET') {
+      await route.fulfill({ json: { routines: workoutRoutines, todayCompletions: todayWorkoutCompletions } });
     } else if (path === '/api/household/tasks/archive' && route.request().method() === 'GET') {
       await route.fulfill({ json: archivedTasks });
     } else if (path === '/api/history') {
@@ -544,35 +556,99 @@ test('portal navigation supports direct links and browser history', async ({ pag
   await expect(page.locator('.board-view')).toBeVisible();
 });
 
-test('refreshes the current page when a household update arrives', async ({ page }) => {
-  const remoteTask: MockTask = {
-    id: 'remote-task',
-    title: 'Sam added this reminder',
-    description: 'Remember to water the plants.',
-    dueDate: null,
-    status: 'todo',
-    createdByMemberId: 'member-2',
-    createdByDisplayName: 'Sam',
-    assignedToMemberId: null,
-    assignedToDisplayName: null,
-  };
-  let includeRemoteTask = false;
-  await page.route('**/api/bootstrap**', async (route) => {
-    await route.fulfill({
-      json: {
-        ...household,
-        tasks: includeRemoteTask ? [...household.tasks, remoteTask] : household.tasks,
-      },
-    });
+const remoteTask: MockTask = {
+  id: 'remote-task',
+  title: 'Sam added this reminder',
+  description: 'Remember to water the plants.',
+  dueDate: null,
+  status: 'todo',
+  createdByMemberId: 'member-2',
+  createdByDisplayName: 'Sam',
+  assignedToMemberId: null,
+  assignedToDisplayName: null,
+};
+
+async function emitEvent(page: Page, type: string, data?: unknown): Promise<void> {
+  await page.evaluate(([eventType, payload]) => {
+    window.__householdTestEventSource?.dispatchEvent(payload === undefined
+      ? new Event(eventType as string)
+      : new MessageEvent(eventType as string, { data: JSON.stringify(payload) }));
+  }, [type, data]);
+}
+
+async function routeRemoteTask(page: Page): Promise<{ show: () => void }> {
+  let included = false;
+  await page.route((url) => url.pathname === '/api/household/tasks', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ json: included ? [...household.tasks, remoteTask] : household.tasks });
   });
+  return { show: () => { included = true; } };
+}
+
+test('refreshes the current page when a household update arrives', async ({ page }) => {
+  const remote = await routeRemoteTask(page);
   await openBoard(page);
   await expect(page.locator('.presence-button')).toHaveText('✓');
+  await expect(page.locator('.task-card')).toBeVisible();
 
-  includeRemoteTask = true;
-  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('invalidate')));
+  remote.show();
+  await emitEvent(page, 'invalidate', { scopes: ['tasks', 'chores'] });
 
   await expect(page.getByText('Sam added this reminder')).toBeVisible();
   await expect(page.locator('.toast')).toContainText('latest household changes');
+});
+
+test('scoped invalidations refetch only what the visible page shows', async ({ page }) => {
+  const requested: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (request.method() === 'GET' && url.pathname.startsWith('/api/')) requested.push(url.pathname);
+  });
+  const count = (path: string): number => requested.filter((item) => item === path).length;
+  await openBoard(page);
+  await expect(page.locator('.task-card')).toBeVisible();
+  const before = { tasks: count('/api/household/tasks'), meals: count('/api/meals'), plan: count('/api/plan-entries'), members: count('/api/members') };
+
+  await emitEvent(page, 'invalidate', { scopes: ['meals', 'plan', 'shopping'] });
+  await page.waitForTimeout(500);
+  expect(count('/api/household/tasks')).toBe(before.tasks);
+  expect(count('/api/meals')).toBe(before.meals);
+  expect(count('/api/plan-entries')).toBe(before.plan);
+
+  await emitEvent(page, 'invalidate', { scopes: ['tasks'] });
+  await expect.poll(() => count('/api/household/tasks')).toBe(before.tasks + 1);
+  expect(count('/api/members')).toBe(before.members);
+
+  await page.locator('.main-nav [data-page="planner"]').click();
+  await expect.poll(() => count('/api/meals')).toBe(before.meals + 1);
+  await expect.poll(() => count('/api/plan-entries')).toBeGreaterThan(before.plan);
+});
+
+test('a slow response never overwrites a newer refresh', async ({ page }) => {
+  let calls = 0;
+  await page.route((url) => url.pathname === '/api/household/tasks', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    calls += 1;
+    if (calls === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await route.fulfill({ json: [{ ...household.tasks[0]!, title: 'Stale board item' }] });
+    } else {
+      await route.fulfill({ json: [{ ...household.tasks[0]!, title: 'Fresh board item' }] });
+    }
+  });
+  await openBoard(page);
+  await expect.poll(() => calls).toBe(1);
+  await emitEvent(page, 'invalidate', { scopes: ['tasks'] });
+  await expect(page.getByText('Fresh board item')).toBeVisible();
+  await page.waitForTimeout(800);
+  await expect(page.getByText('Fresh board item')).toBeVisible();
+  await expect(page.getByText('Stale board item')).toHaveCount(0);
 });
 
 test('shows live connection state and other connected household members beside the theme switcher', async ({ page }) => {
@@ -599,63 +675,28 @@ test('shows live connection state and other connected household members beside t
 });
 
 test('refreshes the current page after the event stream reconnects', async ({ page }) => {
-  const remoteTask: MockTask = {
-    id: 'remote-task',
-    title: 'Sam added this reminder',
-    description: 'Remember to water the plants.',
-    dueDate: null,
-    status: 'todo',
-    createdByMemberId: 'member-2',
-    createdByDisplayName: 'Sam',
-    assignedToMemberId: null,
-    assignedToDisplayName: null,
-  };
-  let includeRemoteTask = false;
-  await page.route('**/api/bootstrap**', async (route) => {
-    await route.fulfill({
-      json: {
-        ...household,
-        tasks: includeRemoteTask ? [...household.tasks, remoteTask] : household.tasks,
-      },
-    });
-  });
+  const remote = await routeRemoteTask(page);
   await openBoard(page);
   await expect(page.locator('.presence-button')).toHaveText('✓');
 
-  includeRemoteTask = true;
-  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('open')));
+  remote.show();
+  await emitEvent(page, 'error');
+  await expect(page.locator('.presence-button')).toHaveText('×');
+  await emitEvent(page, 'open');
 
   await expect(page.getByText('Sam added this reminder')).toBeVisible();
+  await expect(page.locator('.presence-button')).toHaveText('✓');
 });
 
 test('waits to refresh remote changes until the open editor is closed', async ({ page }) => {
-  const remoteTask: MockTask = {
-    id: 'remote-task',
-    title: 'Sam added this reminder',
-    description: 'Remember to water the plants.',
-    dueDate: null,
-    status: 'todo',
-    createdByMemberId: 'member-2',
-    createdByDisplayName: 'Sam',
-    assignedToMemberId: null,
-    assignedToDisplayName: null,
-  };
-  let includeRemoteTask = false;
-  await page.route('**/api/bootstrap**', async (route) => {
-    await route.fulfill({
-      json: {
-        ...household,
-        tasks: includeRemoteTask ? [...household.tasks, remoteTask] : household.tasks,
-      },
-    });
-  });
+  const remote = await routeRemoteTask(page);
   await openBoard(page);
   await page.locator('.add-task').click();
   const titleInput = page.locator('.task-form [name="title"]');
   await titleInput.fill('My unsaved draft');
 
-  includeRemoteTask = true;
-  await page.evaluate(() => window.__householdTestEventSource?.dispatchEvent(new Event('invalidate')));
+  remote.show();
+  await emitEvent(page, 'invalidate', { scopes: ['tasks'] });
 
   await expect(page.locator('.task-dialog')).toBeVisible();
   await expect(titleInput).toHaveValue('My unsaved draft');
@@ -669,9 +710,9 @@ test('waits to refresh remote changes until the open editor is closed', async ({
   await expect(page.locator('.workout-subnav')).toBeVisible();
 });
 
-test('a failed bootstrap refresh is visible and retryable', async ({ page }) => {
+test('a failed load is visible and retryable', async ({ page }) => {
   let shouldFail = true;
-  await page.route('**/api/bootstrap**', async (route) => {
+  await page.route((url) => url.pathname === '/api/plan-entries', async (route) => {
     if (shouldFail) {
       await route.fulfill({ status: 503, json: { error: 'Portal data temporarily unavailable.' } });
       return;
@@ -685,35 +726,6 @@ test('a failed bootstrap refresh is visible and retryable', async ({ page }) => 
   await expect(page.locator('.bootstrap-error')).toHaveCount(0);
 });
 
-test('the most recent weekly bootstrap response wins', async ({ page }) => {
-  const monday = new Date();
-  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  const mondayKey = dateKey(monday);
-  const nextMonday = new Date(monday);
-  nextMonday.setDate(nextMonday.getDate() + 7);
-  const nextMondayKey = dateKey(nextMonday);
-  await page.route('**/api/bootstrap**', async (route) => {
-    const requestedWeek = new URL(route.request().url()).searchParams.get('weekStart');
-    if (requestedWeek === nextMondayKey) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      await route.fulfill({
-        json: { ...household, household: { ...household.household, name: 'Stale week response' } },
-      });
-    } else if (requestedWeek === mondayKey) {
-      await route.fulfill({
-        json: { ...household, household: { ...household.household, name: 'Current week response' } },
-      });
-    } else {
-      await route.fallback();
-    }
-  });
-
-  await page.locator('.next-week').click();
-  await page.locator('.previous-week').click();
-  await expect(page.locator('.household')).toContainText('Current week response');
-  await page.waitForTimeout(250);
-  await expect(page.locator('.household')).toContainText('Current week response');
-});
 
 test('My Day shows personal meals and due tasks and remembers the selected member', async ({ page }) => {
   const shiftedDateKey = (days: number): string => {
@@ -739,24 +751,29 @@ test('My Day shows personal meals and due tasks and remembers the selected membe
     sources: ['Tomato soup'],
     checked: false,
   }];
-  await page.route('**/api/bootstrap*', async (route) => {
+  await page.route((url) => url.pathname === '/api/household/tasks', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ json: tasks });
+  });
+  await page.route((url) => url.pathname === '/api/shopping-list', async (route) => {
+    await route.fulfill({ json: shoppingItems });
+  });
+  await page.route((url) => url.pathname === '/api/plan-entries', async (route) => {
     await route.fulfill({
-      json: {
-        ...household,
-        tasks,
-        shoppingItems,
-        entries: [{
-          id: 'today-entry',
-          mealId: 'meal-1',
-          date: today,
-          slot: 'dinner',
-          servings: 2,
-          portions: [
-            { memberId: 'member-1', servings: 1.5 },
-            { memberId: 'member-2', servings: 0.5 },
-          ],
-        }],
-      },
+      json: [{
+        id: 'today-entry',
+        mealId: 'meal-1',
+        date: today,
+        slot: 'dinner',
+        servings: 2,
+        portions: [
+          { memberId: 'member-1', servings: 1.5 },
+          { memberId: 'member-2', servings: 0.5 },
+        ],
+      }],
     });
   });
   await page.route('**/api/shopping-list/check', async (route) => {
@@ -816,8 +833,11 @@ test('workout plans support personal schedules, exercises, editing, and weight u
     };
   });
   const workoutActionAppearance = await actionAppearance('.add-workout');
+  await openBoard(page);
   expect(workoutActionAppearance).toEqual(await actionAppearance('.add-task'));
+  await page.locator('.household-subnav [data-section="chores"]').click();
   expect(workoutActionAppearance).toEqual(await actionAppearance('.add-chore'));
+  await page.locator('.main-nav [data-page="workouts"]').click();
   await page.locator('.add-workout').click();
 
   const form = page.locator('.workout-form');
@@ -825,8 +845,9 @@ test('workout plans support personal schedules, exercises, editing, and weight u
   await expect(form.locator('[name="weightUnit"]')).toHaveValue('lb');
   await form.locator('[name="name"]').fill('Leg Day');
   await form.locator('[name="memberId"]').selectOption('member-1');
-  await form.locator('input[name="scheduleDay"][value="1"]').check();
-  await form.locator('input[name="scheduleDay"][value="3"]').check();
+  for (const day of [0, 1, 2, 3, 4, 5, 6]) {
+    await form.locator(`input[name="scheduleDay"][value="${day}"]`).setChecked(day === 1 || day === 3);
+  }
   await form.locator('[name="weightUnit"]').selectOption('kg');
   await form.locator('[name="workoutExerciseName"]').fill('Goblet squat');
   await form.locator('[name="workoutExerciseSets"]').fill('3');
@@ -885,13 +906,9 @@ test('My Day workouts can be completed and retained in workout history', async (
   };
   let completed = false;
   const completionHistory: MockWorkoutCompletion[] = [];
-  await page.route('**/api/bootstrap*', async (route) => {
+  await page.route((url) => url.pathname === '/api/workout-routines', async (route) => {
     await route.fulfill({
-      json: {
-        ...household,
-        workoutRoutines: [routine],
-        todayWorkoutCompletions: completed ? [routine.id] : [],
-      },
+      json: { routines: [routine], todayCompletions: completed ? [routine.id] : [] },
     });
   });
   await page.route('**/api/workout-routines/workout-today/completions', async (route) => {
@@ -1113,4 +1130,177 @@ test('dragging a board item to another column updates its status', async ({ page
   expect(request.postDataJSON()).toEqual({ status: 'in_progress' });
   await expect(page.locator('.task-column-in_progress .task-card')).toHaveCount(1);
   await expect(page.locator('.task-column-todo .task-card')).toHaveCount(0);
+});
+
+test('meal dialog splits servings evenly until a portion is edited and posts the plan', async ({ page }) => {
+  await page.locator('.add-meal').click();
+  const form = page.locator('.meal-form');
+  await expect(form.locator('[name="portion-member-1"]')).toHaveValue('1');
+  await form.locator('[name="servings"]').fill('4');
+  await expect(form.locator('[name="portion-member-1"]')).toHaveValue('2');
+  await expect(form.locator('[name="portion-member-2"]')).toHaveValue('2');
+  await form.locator('[name="portion-member-1"]').fill('3');
+  await form.locator('[name="servings"]').fill('6');
+  await expect(form.locator('[name="portion-member-2"]')).toHaveValue('2');
+  await form.locator('[name="portion-member-2"]').fill('3');
+
+  await page.route((url) => url.pathname === '/api/plan-entries', async (route) => {
+    if (route.request().method() === 'POST') await route.fulfill({ status: 201, json: { id: 'entry-new' } });
+    else await route.fallback();
+  });
+  const createRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/plan-entries') && request.method() === 'POST');
+  await form.locator('[name="slot"]').selectOption('lunch');
+  await form.locator('.submit-meal').click();
+  expect((await createRequest).postDataJSON()).toMatchObject({
+    mealId: 'meal-1',
+    slot: 'lunch',
+    servings: 6,
+    portions: [{ memberId: 'member-1', servings: 3 }, { memberId: 'member-2', servings: 3 }],
+  });
+  await expect(page.locator('.meal-dialog')).not.toBeVisible();
+});
+
+test('recipe photos are downscaled on upload and kept when editing', async ({ page }) => {
+  const storedMeal = { ...household.meals[0]!, photoUrl: '/api/meals/meal-1/photo?v=123' };
+  await page.route((url) => url.pathname === '/api/meals/meal-1/photo', async (route) => {
+    await route.fulfill({
+      contentType: 'image/gif',
+      body: Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64'),
+    });
+  });
+  await page.route((url) => url.pathname === '/api/meals', async (route) => {
+    await route.fulfill({ json: [storedMeal] });
+  });
+  await page.route((url) => url.pathname === '/api/meals/meal-1', async (route) => {
+    await route.fulfill({ status: 204 });
+  });
+  await page.reload();
+  await expect(page.locator('.recipe-card img')).toHaveAttribute('src', '/api/meals/meal-1/photo?v=123');
+
+  await page.locator('.edit-recipe').click();
+  await expect(page.locator('.recipe-form [name="photoUrl"]')).toHaveValue('');
+  const keepRequest = page.waitForRequest((request) => request.url().endsWith('/api/meals/meal-1') && request.method() === 'PUT');
+  await page.locator('.submit-recipe').click();
+  expect((await keepRequest).postDataJSON()).toMatchObject({ photoUrl: '/api/meals/meal-1/photo?v=123' });
+
+  await page.locator('.edit-recipe').click();
+  await page.locator('.recipe-form [name="photo"]').evaluate(async (input) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 3000;
+    canvas.height = 1500;
+    canvas.getContext('2d')!.fillRect(0, 0, 3000, 1500);
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((result) => resolve(result!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'big.png', { type: 'image/png' }));
+    (input as HTMLInputElement).files = transfer.files;
+  });
+  const uploadRequest = page.waitForRequest((request) => request.url().endsWith('/api/meals/meal-1') && request.method() === 'PUT');
+  await page.locator('.submit-recipe').click();
+  const { photoUrl } = (await uploadRequest).postDataJSON() as { photoUrl: string };
+  expect(photoUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
+  const size = await page.evaluate((url) => new Promise<[number, number]>((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve([image.naturalWidth, image.naturalHeight]);
+    image.src = url;
+  }), photoUrl);
+  expect(size).toEqual([1280, 640]);
+});
+
+const ownerSession = {
+  authenticated: true,
+  authMode: 'oidc',
+  householdId: 'test-household',
+  householdName: 'Test Household',
+  memberId: 'member-1',
+  displayName: 'Alex',
+  role: 'owner',
+  csrfToken: 'csrf-token',
+};
+
+test('members page shows roles without management controls for non-owners', async ({ page }) => {
+  await page.route((url) => url.pathname === '/api/members', async (route) => {
+    await route.fulfill({
+      json: household.household.members.map((member) => ({ ...member, role: member.id === 'member-1' ? 'owner' : 'member' })),
+    });
+  });
+  await page.locator('.members-link').click();
+  await expect(page).toHaveURL(/#members$/);
+  await expect(page.locator('.member-row')).toHaveCount(2);
+  await expect(page.locator('.member-row').first().locator('.role-badge')).toHaveText('Owner');
+  await expect(page.locator('.member-row').nth(1).locator('.role-badge')).toHaveText('Member');
+  await expect(page.locator('.member-remove, .member-role-select, .invite-form')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
+  await expect(page.locator('.main-nav a.active')).toHaveCount(0);
+  await expectAccessible(page);
+});
+
+test('owners manage members and invitations with confirmations', async ({ page }) => {
+  let signedOut = false;
+  let invitations = [{
+    id: 'invite-1',
+    email: 'friend@example.test',
+    createdAt: '2025-01-01T00:00:00Z',
+    expiresAt: '2099-01-08T00:00:00Z',
+    createdByDisplayName: 'Alex',
+  }];
+  const members = household.household.members.map((member) => ({ ...member, email: `${member.displayName.toLowerCase()}@example.test` }));
+  await page.route((url) => url.pathname === '/api/session', async (route) => {
+    await route.fulfill({ json: signedOut ? { authenticated: false, authMode: 'oidc', loginUrl: '/auth/login' } : ownerSession });
+  });
+  await page.route((url) => url.pathname === '/api/members', async (route) => {
+    await route.fulfill({ json: members });
+  });
+  await page.route((url) => url.pathname === '/api/invitations', async (route) => {
+    if (route.request().method() === 'POST') {
+      invitations = [...invitations, { ...invitations[0]!, id: 'invite-2', email: 'new@example.test' }];
+      await route.fulfill({ status: 201, json: { id: 'invite-2', inviteUrl: 'https://home.example.test/auth/invite/abc' } });
+    } else {
+      await route.fulfill({ json: invitations });
+    }
+  });
+  await page.route((url) => url.pathname.startsWith('/api/invitations/') || url.pathname === '/api/members/member-2', async (route) => {
+    await route.fulfill({ status: 204 });
+  });
+  await page.route('**/auth/logout-all', async (route) => {
+    signedOut = true;
+    await route.fulfill({ status: 204 });
+  });
+  await page.reload();
+  await page.locator('.members-link').click();
+
+  await expect(page.locator('.member-row').nth(1)).toContainText('sam@example.test');
+  await expect(page.locator('.member-row').first().locator('.member-remove')).toHaveCount(0);
+  await expectAccessible(page);
+
+  const createRequest = page.waitForRequest((request) => request.url().endsWith('/api/invitations') && request.method() === 'POST');
+  await page.locator('.invite-form [name="email"]').fill('new@example.test');
+  await page.getByRole('button', { name: 'Create invitation' }).click();
+  expect((await createRequest).postDataJSON()).toEqual({ email: 'new@example.test' });
+  await expect(page.locator('.invite-link')).toHaveValue('https://home.example.test/auth/invite/abc');
+  await expect(page.locator('.invitation-row')).toHaveCount(2);
+
+  const revokeRequest = page.waitForRequest((request) => request.url().endsWith('/api/invitations/invite-1') && request.method() === 'DELETE');
+  await page.getByRole('button', { name: 'Revoke invitation for friend@example.test' }).click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('.confirm-dialog')).not.toBeVisible();
+  await page.getByRole('button', { name: 'Revoke invitation for friend@example.test' }).click();
+  await page.locator('.confirm-accept').click();
+  await revokeRequest;
+
+  const roleRequest = page.waitForRequest((request) => request.url().endsWith('/api/members/member-2') && request.method() === 'PATCH');
+  await page.getByLabel('Role for Sam').selectOption('owner');
+  await page.locator('.confirm-accept').click();
+  expect((await roleRequest).postDataJSON()).toEqual({ role: 'owner' });
+
+  const removeRequest = page.waitForRequest((request) => request.url().endsWith('/api/members/member-2') && request.method() === 'DELETE');
+  await page.getByRole('button', { name: 'Remove Sam' }).click();
+  await page.locator('.confirm-accept').click();
+  await removeRequest;
+
+  await page.getByRole('button', { name: 'Sign out everywhere' }).click();
+  await page.locator('.confirm-accept').click();
+  await expect(page.getByRole('link', { name: 'Get started' })).toBeVisible();
 });

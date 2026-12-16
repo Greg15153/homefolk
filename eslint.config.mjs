@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint';
 export default defineConfig([
   {
     files: ['apphost.mts'],
-    extends: [tseslint.configs.base],
+    extends: [tseslint.configs.recommended],
     languageOptions: {
       parserOptions: {
         project: './tsconfig.apphost.json',
@@ -19,7 +19,7 @@ export default defineConfig([
   },
   {
     files: ['apps/api/src/**/*.ts', 'apps/web/src/**/*.ts'],
-    extends: [tseslint.configs.base],
+    extends: [tseslint.configs.recommended],
     languageOptions: {
       parserOptions: {
         projectService: true,
