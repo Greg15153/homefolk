@@ -33,7 +33,7 @@ services:
     image: caddy:2-alpine
     profiles: ["tls"]
     environment:
-      PORTAL_DOMAIN: ${PORTAL_DOMAIN:?Set PORTAL_DOMAIN in .env to use the bundled HTTPS proxy}
+      PORTAL_DOMAIN: ${PORTAL_DOMAIN:-localhost}
       CADDY_TLS: ${CADDY_TLS:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
