@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LightElement } from './light-element.js';
+import { confirmAction } from './confirm-dialog.js';
 import type { WorkoutDialog } from './workout-dialog.js';
 import { loadError, loadingStatus, resourcesReady, workoutExerciseItem } from './templates.js';
 import './workout-dialog.js';
@@ -62,7 +63,13 @@ export class WorkoutsPage extends LightElement {
   }
 
   private async deleteRoutine(routine: WorkoutRoutine): Promise<void> {
-    if (!window.confirm(`Delete "${routine.name}"? Its completion history will be kept.`)) return;
+    const confirmed = await confirmAction({
+      heading: `Delete "${routine.name}"?`,
+      message: 'Its completion history will be kept.',
+      confirmLabel: 'Delete workout plan',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await request(`/api/workout-routines/${encodeURIComponent(routine.id)}`, { method: 'DELETE' });
       store.refresh(['workouts']);

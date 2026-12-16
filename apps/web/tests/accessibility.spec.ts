@@ -1011,8 +1011,13 @@ test('weekly chores are managed separately from their board occurrences', async 
   await chore.locator('.chore-toggle').click();
   await expect(chore.locator('.chore-toggle')).toHaveText('Pause');
 
-  page.once('dialog', (dialog) => void dialog.accept());
   await chore.locator('.chore-delete').click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await expectAccessible(page);
+  await page.locator('.confirm-cancel').click();
+  await expect(page.locator('.chore-schedule-card')).toHaveCount(1);
+  await chore.locator('.chore-delete').click();
+  await page.locator('.confirm-accept').click();
   await expect(page.locator('.chore-schedule-card')).toHaveCount(0);
   await openBoard(page);
   const occurrence = page.locator('.task-card').filter({ hasText: 'Clean the kitchen' });
@@ -1159,6 +1164,56 @@ test('meal dialog splits servings evenly until a portion is edited and posts the
     portions: [{ memberId: 'member-1', servings: 3 }, { memberId: 'member-2', servings: 3 }],
   });
   await expect(page.locator('.meal-dialog')).not.toBeVisible();
+});
+
+test('recipe archive and workout delete use the shared confirmation dialog', async ({ page }) => {
+  const deletes: string[] = [];
+  let nativeDialogOpened = false;
+  page.on('dialog', (dialog) => {
+    nativeDialogOpened = true;
+    void dialog.dismiss();
+  });
+  await page.route((url) => /^\/api\/(meals|workout-routines)\/[^/]+$/.test(url.pathname), async (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    deletes.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.route((url) => url.pathname === '/api/workout-routines', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({
+      json: {
+        routines: [{
+          id: 'routine-1',
+          name: 'Leg Day',
+          memberId: 'member-1',
+          memberName: 'Alex',
+          scheduleDays: [1],
+          weightUnit: 'lb',
+          isActive: true,
+          exercises: [{ id: 'exercise-1', name: 'Squat', sets: 3, reps: 5, weight: 100, focusTags: [] }],
+        }],
+        todayCompletions: [],
+      },
+    });
+  });
+  await page.reload();
+  await page.locator('.main-nav [data-page="planner"]').click();
+  await page.locator('.archive-recipe').first().click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await expectAccessible(page);
+  await page.locator('.confirm-cancel').click();
+  expect(deletes).toEqual([]);
+  await page.locator('.archive-recipe').first().click();
+  await page.locator('.confirm-accept').click();
+  await expect.poll(() => deletes.length).toBe(1);
+
+  await page.locator('.main-nav [data-page="workouts"]').click();
+  await page.locator('.workout-delete').first().click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await page.locator('.confirm-accept').click();
+  await expect.poll(() => deletes.length).toBe(2);
+  expect(nativeDialogOpened).toBe(false);
 });
 
 test('recipe photos are downscaled on upload and kept when editing', async ({ page }) => {

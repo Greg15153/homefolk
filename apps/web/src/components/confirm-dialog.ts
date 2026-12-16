@@ -55,3 +55,9 @@ export class ConfirmDialog extends LightElement {
 }
 
 customElements.define('confirm-dialog', ConfirmDialog);
+
+export function confirmAction(options: ConfirmOptions): Promise<boolean> {
+  const dialog = document.querySelector<ConfirmDialog>('confirm-dialog');
+  if (!dialog) return Promise.resolve(false);
+  return dialog.confirm(options);
+}

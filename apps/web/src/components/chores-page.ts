@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LightElement } from './light-element.js';
+import { confirmAction } from './confirm-dialog.js';
 import type { TaskDialog } from './task-dialog.js';
 import { loadError, loadingStatus, resourcesReady, taskAttribution } from './templates.js';
 import './task-dialog.js';
@@ -54,7 +55,13 @@ export class ChoresPage extends LightElement {
   }
 
   private async deleteChore(chore: HouseholdChore): Promise<void> {
-    if (!window.confirm(`Delete the "${chore.title}" schedule? Existing Board tasks will stay.`)) return;
+    const confirmed = await confirmAction({
+      heading: `Delete the "${chore.title}" schedule?`,
+      message: 'Existing Board tasks will stay.',
+      confirmLabel: 'Delete schedule',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await request(`/api/household/chores/${encodeURIComponent(chore.id)}`, { method: 'DELETE' });
       store.refresh(taskScopes);

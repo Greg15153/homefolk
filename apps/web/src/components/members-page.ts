@@ -1,9 +1,8 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LightElement } from './light-element.js';
-import type { ConfirmDialog } from './confirm-dialog.js';
 import { loadError, loadingStatus, resourcesReady } from './templates.js';
-import './confirm-dialog.js';
+import { confirmAction } from './confirm-dialog.js';
 import { request } from '../api-client.js';
 import type { Invitation, Member, MemberRole } from '../portal-models.js';
 import { store, StoreController } from '../portal-store.js';
@@ -47,8 +46,7 @@ export class MembersPage extends LightElement {
         <p class="panel-note">Signed in on a device you no longer use? Sign out everywhere to end every active session for your account, including this one.</p>
         <button type="button" class="secondary sign-out-everywhere" @click=${() => void this.signOutEverywhere()}>Sign out everywhere</button>
       </section>
-    </section>
-    <confirm-dialog></confirm-dialog>`;
+    </section>`;
   }
 
   private renderMember(member: Member, owner: boolean): TemplateResult {
@@ -86,14 +84,10 @@ export class MembersPage extends LightElement {
     </section>`;
   }
 
-  private get confirmDialog(): ConfirmDialog {
-    return this.querySelector<ConfirmDialog>('confirm-dialog')!;
-  }
-
   private async changeRole(member: Member, select: HTMLSelectElement): Promise<void> {
     const role: MemberRole = select.value === 'owner' ? 'owner' : 'member';
     const promote = role === 'owner';
-    const confirmed = await this.confirmDialog.confirm({
+    const confirmed = await confirmAction({
       heading: promote ? `Make ${member.displayName} an owner?` : `Make ${member.displayName} a regular member?`,
       message: promote
         ? 'Owners can invite and remove members and change roles.'
@@ -115,7 +109,7 @@ export class MembersPage extends LightElement {
   }
 
   private async removeMember(member: Member): Promise<void> {
-    const confirmed = await this.confirmDialog.confirm({
+    const confirmed = await confirmAction({
       heading: `Remove ${member.displayName}?`,
       message: `${member.displayName} will be signed out and lose access to this household. Their personal workout plans will be deleted, and tasks they created or were assigned will become unassigned.`,
       confirmLabel: 'Remove member',
@@ -162,7 +156,7 @@ export class MembersPage extends LightElement {
   }
 
   private async revokeInvitation(invitation: Invitation): Promise<void> {
-    const confirmed = await this.confirmDialog.confirm({
+    const confirmed = await confirmAction({
       heading: 'Revoke this invitation?',
       message: `${invitation.email ?? 'The invitation link'} will no longer be able to join the household.`,
       confirmLabel: 'Revoke invitation',
@@ -179,7 +173,7 @@ export class MembersPage extends LightElement {
   }
 
   private async signOutEverywhere(): Promise<void> {
-    const confirmed = await this.confirmDialog.confirm({
+    const confirmed = await confirmAction({
       heading: 'Sign out everywhere?',
       message: 'Every device signed in to your account, including this one, will be signed out.',
       confirmLabel: 'Sign out everywhere',

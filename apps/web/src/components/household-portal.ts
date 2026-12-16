@@ -6,6 +6,7 @@ import './session-gate.js';
 import './portal-nav.js';
 import './portal-controls.js';
 import './portal-toast.js';
+import './confirm-dialog.js';
 import './my-day-page.js';
 import './meal-planner-page.js';
 import './meal-history-page.js';
@@ -61,7 +62,8 @@ export class HouseholdPortal extends LightElement {
       <portal-nav .route=${this.route}></portal-nav>
       <main class="page" id="main-content" tabindex="-1">${this.renderPage()}</main>
       <portal-controls></portal-controls>
-      <portal-toast></portal-toast>`;
+      <portal-toast></portal-toast>
+      <confirm-dialog></confirm-dialog>`;
   }
 
   private renderPage(): TemplateResult {

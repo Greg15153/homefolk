@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LightElement } from './light-element.js';
+import { confirmAction } from './confirm-dialog.js';
 import type { RecipeDialog } from './recipe-dialog.js';
 import { loadError, loadingStatus, photoOrPlaceholder } from './templates.js';
 import './recipe-dialog.js';
@@ -54,7 +55,13 @@ export class RecipesPage extends LightElement {
   }
 
   private async archive(meal: Meal): Promise<void> {
-    if (!window.confirm(`Archive "${meal.name}"? It will leave the recipe box, but past meal history will be kept.`)) return;
+    const confirmed = await confirmAction({
+      heading: `Archive "${meal.name}"?`,
+      message: 'It will leave the recipe box, but past meal history will be kept.',
+      confirmLabel: 'Archive recipe',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await request(`/api/meals/${encodeURIComponent(meal.id)}`, { method: 'DELETE' });
       store.refresh(mealScopes);
