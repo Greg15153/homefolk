@@ -186,6 +186,7 @@ test('plain HTTP works: no HSTS and no upgrade-insecure-requests', async () => {
   const response = await t.send({ method: 'GET', url: '/health' });
   assert.equal(response.headers['strict-transport-security'], undefined);
   assert.ok(!String(response.headers['content-security-policy']).includes('upgrade-insecure-requests'));
+  assert.equal(response.headers['cross-origin-opener-policy'], undefined, 'browsers ignore it over HTTP and log a warning');
   await close(t);
 });
 

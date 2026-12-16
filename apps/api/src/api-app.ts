@@ -89,6 +89,7 @@ export async function createApi(db: Db, options: ApiOptions = {}): Promise<Fasti
     contentSecurityPolicy,
     strictTransportSecurity: production && resolveAuthMode(process.env) !== 'local' ? { maxAge: 15_552_000, includeSubDomains: true } : false,
     crossOriginEmbedderPolicy: false,
+    ...(resolveAuthMode(process.env) === 'local' ? { crossOriginOpenerPolicy: false, originAgentCluster: false } : {}),
   });
 
   app.setErrorHandler((error, request, reply) => {
