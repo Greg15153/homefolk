@@ -200,7 +200,9 @@ export class RemindersPanel extends LightElement {
     if (!pushSupported()) {
       return html`<p class="reminder-device-note" role="status">${isAppleMobile()
         ? 'On iPhone and iPad, add this app to your Home Screen first (Share, then Add to Home Screen), then open it from there to turn on notifications. This needs iOS 16.4 or later.'
-        : 'This browser does not support push notifications, or this page is not using a secure connection. Try a recent version of Chrome, Edge, Firefox or Safari.'}</p>`;
+        : window.isSecureContext
+          ? 'This browser does not support push notifications. Try a recent version of Chrome, Edge, Firefox or Safari.'
+          : 'Reminders need a secure (HTTPS) connection, and this portal is being opened over plain HTTP. Ask whoever runs the portal to enable HTTPS (see the deployment guide), then come back here.'}</p>`;
     }
     const on = this.isThisDeviceOn(data);
     if (on) {

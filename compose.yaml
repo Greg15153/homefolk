@@ -4,22 +4,22 @@ services:
     user: "${PORTAL_UID:-1000}:${PORTAL_GID:-1000}"
     environment:
       NODE_ENV: production
-      AUTH_MODE: oidc
+      AUTH_MODE: ${AUTH_MODE:-local}
       PORT: "3001"
-      TRUST_PROXY: ${TRUST_PROXY:-true}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set PUBLIC_BASE_URL in .env}
-      OIDC_ISSUER: ${OIDC_ISSUER:-https://accounts.google.com}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?Set OIDC_CLIENT_ID in .env}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?Set OIDC_CLIENT_SECRET in .env}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-${PUBLIC_BASE_URL}/auth/callback}
-      HOUSEHOLD_SETUP_CODE: ${HOUSEHOLD_SETUP_CODE:?Set HOUSEHOLD_SETUP_CODE in .env}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       HOUSEHOLD_TIME_ZONE: ${HOUSEHOLD_TIME_ZONE:-UTC}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-https://accounts.google.com}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      HOUSEHOLD_SETUP_CODE: ${HOUSEHOLD_SETUP_CODE:-}
       BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-2}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
     volumes:
       - ./data:/data
     ports:
-      - "127.0.0.1:${PORTAL_PORT:-8080}:3001"
+      - "${PORTAL_BIND:-0.0.0.0}:${PORTAL_PORT:-8080}:3001"
     read_only: true
     tmpfs:
       - /tmp

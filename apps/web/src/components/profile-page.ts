@@ -31,7 +31,7 @@ export class ProfilePage extends LightElement {
       ${loadingStatus([store.profile])}
       ${profile ? this.renderForm(profile) : nothing}
       ${profile ? html`<reminders-panel></reminders-panel>` : nothing}
-      ${profile ? html`<section class="panel account-panel" aria-labelledby="account-heading">
+      ${profile && !store.isLocal ? html`<section class="panel account-panel" aria-labelledby="account-heading">
         <div class="panel-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h2 id="account-heading">Sessions</h2></div></div>
         <p class="panel-note">Signed in on a device you no longer use? Sign out everywhere to end every active session for your account, including this one.</p>
         <button type="button" class="secondary sign-out-everywhere" @click=${() => void this.signOutEverywhere()}>Sign out everywhere</button>
@@ -49,7 +49,7 @@ export class ProfilePage extends LightElement {
           <option value="lb" ?selected=${profile.defaultWeightUnit === 'lb'}>Pounds (lb)</option>
           <option value="kg" ?selected=${profile.defaultWeightUnit === 'kg'}>Kilograms (kg)</option>
         </select></label>
-        <label>Email <span>(from your sign-in provider)</span><input name="email" type="text" readonly tabindex="0" .value=${profile.email ?? 'Not available'}></label>
+        ${store.isLocal ? nothing : html`<label>Email <span>(from your sign-in provider)</span><input name="email" type="text" readonly tabindex="0" .value=${profile.email ?? 'Not available'}></label>`}
         <label>Role<input name="role" type="text" readonly .value=${profile.role === 'owner' ? 'Owner' : 'Member'}></label>
         ${this.formError ? html`<p class="form-error" role="alert">${this.formError}</p>` : nothing}
         <button type="submit" class="primary save-profile" ?disabled=${this.saving}>Save changes</button>

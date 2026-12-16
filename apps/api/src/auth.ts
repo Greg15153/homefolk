@@ -6,9 +6,10 @@ import * as oidc from 'openid-client';
 import { z } from 'zod';
 import { resolveAuthMode, type AuthMode } from './config.js';
 import { isValidTimeZone, type AuthContext } from './context.js';
-import { get, isoAfter, nowIso, run, transaction, type Db } from './db.js';
+import { all, get, isoAfter, nowIso, run, transaction, type Db } from './db.js';
 import { HttpError } from './errors.js';
-import { setupInput } from './schemas.js';
+import { createLocalMember, duplicateNameMessage, isDisplayNameTaken } from './household.js';
+import { localSetupInput, localSignInInput, localSignUpInput, setupInput } from './schemas.js';
 import { hashToken, newToken, securelyEqual } from './tokens.js';
 
 export type { AuthContext } from './context.js';
@@ -17,6 +18,7 @@ export const sessionCookie = 'household_portal_session';
 const stateCookie = 'household_portal_oidc_state';
 const setupCookie = 'household_portal_setup';
 const sessionDurationMs = 1000 * 60 * 60 * 24 * 14;
+const localSessionDurationMs = 1000 * 60 * 60 * 24 * 180;
 const loginAttemptDurationMs = 1000 * 60 * 10;
 const pendingSetupDurationMs = 1000 * 60 * 30;
 const setupAttemptLimit = 5;
@@ -48,10 +50,10 @@ export function createOidcDiscoveryOptions(
     : {};
 }
 
-function cookieOptions(maxAgeSeconds: number) {
+function cookieOptions(maxAgeSeconds: number, secure: boolean) {
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure,
     sameSite: 'lax' as const,
     path: '/',
     maxAge: maxAgeSeconds,
@@ -107,7 +109,12 @@ function hasHouseholdOwner(db: Db): boolean {
   return get(db, 'SELECT 1 AS found FROM household_members WHERE oidc_issuer IS NOT NULL LIMIT 1') !== undefined;
 }
 
-function startSession(db: Db, reply: FastifyReply, memberId: string): void {
+interface SessionSettings {
+  lifetimeMs: number;
+  secureCookies: boolean;
+}
+
+function startSession(db: Db, reply: FastifyReply, memberId: string, settings: SessionSettings): void {
   const sessionToken = newToken();
   run(
     db,
@@ -115,10 +122,20 @@ function startSession(db: Db, reply: FastifyReply, memberId: string): void {
     hashToken(sessionToken),
     memberId,
     newToken(),
-    isoAfter(sessionDurationMs),
+    isoAfter(settings.lifetimeMs),
   );
   void reply.clearCookie(setupCookie, { path: '/' });
-  void reply.setCookie(sessionCookie, sessionToken, cookieOptions(sessionDurationMs / 1000));
+  void reply.setCookie(sessionCookie, sessionToken, cookieOptions(settings.lifetimeMs / 1000, settings.secureCookies));
+}
+
+function isSameOrigin(request: FastifyRequest): boolean {
+  const origin = request.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === request.headers.host;
+  } catch {
+    return false;
+  }
 }
 
 function verifyCsrf(context: AuthContext, request: FastifyRequest): boolean {
@@ -127,6 +144,7 @@ function verifyCsrf(context: AuthContext, request: FastifyRequest): boolean {
 }
 
 const authRateLimit = { rateLimit: { max: 20, timeWindow: '1 minute' } };
+const localRateLimit = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 
 export async function registerAuth(
   app: FastifyInstance,
@@ -152,12 +170,20 @@ export async function registerAuth(
   if (authMode === 'oidc' && setupCode && Buffer.byteLength(setupCode) < 32) {
     throw new Error('HOUSEHOLD_SETUP_CODE must contain at least 32 bytes.');
   }
-  if (authMode === 'oidc' && !isValidTimeZone(householdTimeZone)) {
+  if ((authMode === 'oidc' || authMode === 'local') && !isValidTimeZone(householdTimeZone)) {
     throw new Error('HOUSEHOLD_TIME_ZONE must be a valid IANA time zone.');
   }
-  if (publicBaseUrl) validateHttpUrl(publicBaseUrl, 'PUBLIC_BASE_URL', production);
-  if (oidcIssuer) validateHttpUrl(oidcIssuer, 'OIDC_ISSUER', production);
-  if (oidcRedirectUri) validateHttpUrl(oidcRedirectUri, 'OIDC_REDIRECT_URI', production);
+  if (authMode === 'oidc') {
+    if (publicBaseUrl) validateHttpUrl(publicBaseUrl, 'PUBLIC_BASE_URL', production);
+    if (oidcIssuer) validateHttpUrl(oidcIssuer, 'OIDC_ISSUER', production);
+    if (oidcRedirectUri) validateHttpUrl(oidcRedirectUri, 'OIDC_REDIRECT_URI', production);
+  }
+  const sessionSettings: SessionSettings = {
+    lifetimeMs: authMode === 'local' ? localSessionDurationMs : sessionDurationMs,
+    get secureCookies() {
+      return authMode === 'oidc' && process.env.NODE_ENV === 'production';
+    },
+  };
 
   await app.register(cookie);
   await app.register(rateLimit, { global: false });
@@ -187,7 +213,7 @@ export async function registerAuth(
   app.addHook('preHandler', async (request, reply) => {
     const path = request.url.split('?', 1)[0];
     if (!request.url.startsWith('/api/') || path === '/api/session'
-      || path === '/api/household-setup' || request.method === 'OPTIONS') return;
+      || path === '/api/household-setup' || path?.startsWith('/api/local/') || request.method === 'OPTIONS') return;
 
     if (authMode === 'development') {
       const member = loadDevelopmentMember(db, requestedDevelopmentMemberId(request));
@@ -213,6 +239,19 @@ export async function registerAuth(
 
     const context = loadSession(db, request.cookies[sessionCookie]);
     if (context) return { authenticated: true, ...context, authMode };
+    if (authMode === 'local') {
+      const setupRequired = get(db, 'SELECT 1 AS found FROM households LIMIT 1') === undefined;
+      return {
+        authenticated: false,
+        authMode,
+        setupRequired,
+        members: setupRequired ? [] : all<{ id: string; displayName: string }>(
+          db,
+          'SELECT id, display_name AS displayName FROM household_members ORDER BY display_name COLLATE NOCASE, id',
+        ),
+        defaultTimeZone: householdTimeZone,
+      };
+    }
     const pendingSetup = loadPendingSetup(db, request.cookies[setupCookie]);
     return pendingSetup
       ? {
@@ -260,7 +299,7 @@ export async function registerAuth(
       inviteTokenHash,
       isoAfter(loginAttemptDurationMs),
     );
-    void reply.setCookie(stateCookie, state, cookieOptions(600));
+    void reply.setCookie(stateCookie, state, cookieOptions(600, sessionSettings.secureCookies));
     const authorizationUrl = oidc.buildAuthorizationUrl(authorizationConfiguration, {
       redirect_uri: oidcRedirectUri!,
       response_type: 'code',
@@ -394,12 +433,12 @@ export async function registerAuth(
 
     if (outcome.pendingSetupToken) {
       void reply.clearCookie(sessionCookie, { path: '/' });
-      void reply.setCookie(setupCookie, outcome.pendingSetupToken, cookieOptions(pendingSetupDurationMs / 1000));
+      void reply.setCookie(setupCookie, outcome.pendingSetupToken, cookieOptions(pendingSetupDurationMs / 1000, sessionSettings.secureCookies));
       return reply.redirect(new URL('/', publicBaseUrl!).href);
     }
 
     if (!outcome.memberId) throw new Error('OIDC sign-in did not resolve to a household member or setup session.');
-    startSession(db, reply, outcome.memberId);
+    startSession(db, reply, outcome.memberId, sessionSettings);
     return reply.redirect(new URL('/', publicBaseUrl!).href);
   });
 
@@ -480,8 +519,75 @@ export async function registerAuth(
     });
 
     setupCodeAttempts.delete(request.ip);
-    startSession(db, reply, memberId);
+    startSession(db, reply, memberId, sessionSettings);
     return reply.code(201).send({ created: true });
+  });
+
+  const replaceSession = (request: FastifyRequest, reply: FastifyReply, memberId: string): void => {
+    const previous = request.cookies[sessionCookie];
+    if (previous) run(db, 'DELETE FROM portal_sessions WHERE token_hash = ?', hashToken(previous));
+    startSession(db, reply, memberId, sessionSettings);
+  };
+
+  const localOnly = (request: FastifyRequest, reply: FastifyReply): boolean => {
+    if (authMode !== 'local') {
+      void reply.code(404).send({ error: 'Local household sign-in is not enabled.' });
+      return false;
+    }
+    if (!isSameOrigin(request)) {
+      void reply.code(403).send({ error: 'This request must be sent from the portal itself.' });
+      return false;
+    }
+    return true;
+  };
+
+  app.post('/api/local/setup', { config: localRateLimit }, async (request, reply) => {
+    if (!localOnly(request, reply)) return reply;
+    const parsed = localSetupInput.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Enter a household name and your name.' });
+    }
+    const timeZone = parsed.data.timeZone ?? householdTimeZone;
+    if (!isValidTimeZone(timeZone)) {
+      return reply.code(400).send({ error: 'Choose a valid IANA time zone, such as America/New_York.' });
+    }
+    const memberId = transaction(db, () => {
+      if (get(db, 'SELECT 1 AS found FROM households LIMIT 1') !== undefined) {
+        throw new HttpError(409, 'The household has already been set up. Choose your name from the list.');
+      }
+      const householdId = randomUUID();
+      run(db, 'INSERT INTO households (id, name, time_zone) VALUES (?, ?, ?)', householdId, parsed.data.householdName, timeZone);
+      return createLocalMember(db, householdId, parsed.data.displayName);
+    });
+    replaceSession(request, reply, memberId);
+    return reply.code(201).send({ memberId });
+  });
+
+  app.post('/api/local/sign-in', { config: localRateLimit }, async (request, reply) => {
+    if (!localOnly(request, reply)) return reply;
+    const parsed = localSignInInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Choose who you are.' });
+    const member = get<{ id: string }>(db, 'SELECT id FROM household_members WHERE id = ?', parsed.data.memberId);
+    if (!member) return reply.code(404).send({ error: 'That household member was not found.' });
+    replaceSession(request, reply, member.id);
+    return reply.code(204).send();
+  });
+
+  app.post('/api/local/sign-up', { config: localRateLimit }, async (request, reply) => {
+    if (!localOnly(request, reply)) return reply;
+    const parsed = localSignUpInput.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Enter your name.' });
+    }
+    const { memberId, householdId } = transaction(db, () => {
+      const household = get<{ id: string }>(db, 'SELECT id FROM households ORDER BY rowid LIMIT 1');
+      if (!household) throw new HttpError(409, 'Set up the household first.');
+      if (isDisplayNameTaken(db, household.id, parsed.data.displayName)) throw new HttpError(409, duplicateNameMessage);
+      return { memberId: createLocalMember(db, household.id, parsed.data.displayName), householdId: household.id };
+    });
+    replaceSession(request, reply, memberId);
+    options.onMembersChanged?.(householdId);
+    return reply.code(201).send({ memberId });
   });
 
   app.post('/auth/logout', async (request, reply) => {

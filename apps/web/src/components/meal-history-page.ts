@@ -46,7 +46,7 @@ export class MealHistoryPage extends LightElement {
   }
 
   private renderRatingRow(entry: HistoryEntry, member: HistoryEntry['ratings'][number]): TemplateResult {
-    const canRate = !store.isOidc || member.memberId === store.session?.memberId;
+    const canRate = !store.hasAccounts || member.memberId === store.session?.memberId;
     return html`<div class="history-rating-row"><span>${member.displayName}</span><div class="history-rating-stars" role="radiogroup" aria-label="Rate ${entry.mealName} as ${member.displayName}" @keydown=${(event: KeyboardEvent) => this.handleKeydown(event, entry, member.memberId)}>${[1, 2, 3, 4, 5].map((rating) => html`<button type="button" role="radio" aria-checked=${rating === member.rating ? 'true' : 'false'} tabindex=${canRate && rating === (member.rating || 1) ? 0 : -1} class=${rating <= member.rating ? 'selected' : ''} aria-label="${rating} star${rating === 1 ? '' : 's'}" ?disabled=${!canRate} @click=${() => void this.rate(entry, member.memberId, rating)}>${rating <= member.rating ? '★' : '☆'}</button>`)}</div></div>`;
   }
 
@@ -82,7 +82,7 @@ export class MealHistoryPage extends LightElement {
   }
 
   private async rate(entry: HistoryEntry, rowMemberId: string, rating: number): Promise<void> {
-    const memberId = store.isOidc ? store.session?.memberId : rowMemberId;
+    const memberId = store.hasAccounts ? store.session?.memberId : rowMemberId;
     if (!memberId) return;
     try {
       await request(`/api/plan-entries/${encodeURIComponent(entry.id)}/ratings`, {

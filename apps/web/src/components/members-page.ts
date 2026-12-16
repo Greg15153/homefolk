@@ -18,12 +18,16 @@ export class MembersPage extends LightElement {
     inviting: { state: true },
     savingSettings: { state: true },
     settingsError: { state: true },
+    addingMember: { state: true },
+    addMemberError: { state: true },
   };
 
   declare inviteUrl: string;
   declare inviting: boolean;
   declare savingSettings: boolean;
   declare settingsError: string;
+  declare addingMember: boolean;
+  declare addMemberError: string;
 
   constructor() {
     super();
@@ -31,23 +35,27 @@ export class MembersPage extends LightElement {
     this.inviting = false;
     this.savingSettings = false;
     this.settingsError = '';
+    this.addingMember = false;
+    this.addMemberError = '';
     new StoreController(this, ['session']);
-    new ResourceController(this, () => [store.members, store.isOwner ? store.invitations : null]);
+    new ResourceController(this, () => [store.members, store.isOwner && !store.isLocal ? store.invitations : null]);
   }
 
   protected override render(): TemplateResult {
     const owner = store.isOwner;
-    const required = owner ? [store.members, store.invitations] : [store.members];
+    const invites = owner && !store.isLocal;
+    const required = invites ? [store.members, store.invitations] : [store.members];
     const members = store.members.data ?? [];
     return html`<section class="members-view" id="members" aria-labelledby="members-heading">
-      <div class="history-heading"><div><p class="eyebrow">THE PEOPLE AT YOUR TABLE</p><h1 id="members-heading">Household <span>members.</span></h1><p class="subheading">${owner ? 'Manage who belongs to this household and who can join.' : 'Everyone who shares this household.'}</p></div></div>
+      <div class="history-heading"><div><p class="eyebrow">THE PEOPLE AT YOUR TABLE</p><h1 id="members-heading">Household <span>members.</span></h1><p class="subheading">${store.isLocal ? 'Everyone on your home network can add themselves from the sign-in screen, or you can add someone here.' : owner ? 'Manage who belongs to this household and who can join.' : 'Everyone who shares this household.'}</p></div></div>
       ${loadError(required)}
       ${loadingStatus(required)}
       ${store.members.data ? html`<section class="panel members-panel" aria-labelledby="members-list-heading">
         <div class="panel-heading"><div><p class="eyebrow">AROUND THE TABLE</p><h2 id="members-list-heading">Members <span class="count-pill">${members.length}</span></h2></div></div>
         <ul class="member-list">${repeat(members, (member) => member.id, (member) => this.renderMember(member, owner))}</ul>
       </section>` : nothing}
-      ${owner && resourcesReady(required) ? this.renderInvitations(store.invitations.data!) : nothing}
+      ${store.isLocal ? this.renderAddMember() : nothing}
+      ${invites && resourcesReady(required) ? this.renderInvitations(store.invitations.data!) : nothing}
       ${owner ? this.renderHouseholdSettings() : nothing}
     </section>`;
   }
@@ -66,6 +74,34 @@ export class MembersPage extends LightElement {
     : html`<span class="role-badge ${member.role === 'owner' ? 'is-owner' : ''}">${member.role === 'owner' ? 'Owner' : 'Member'}</span>`}
     </li>`;
   }
+
+  private renderAddMember(): TemplateResult {
+    return html`<section class="panel add-member-panel" aria-labelledby="add-member-heading">
+      <div class="panel-heading"><div><p class="eyebrow">ROOM AT THE TABLE</p><h2 id="add-member-heading">Add a household member</h2></div></div>
+      <form class="household-settings-form" @submit=${this.addMember}>
+        <label>Name<input name="displayName" maxlength="120" autocomplete="off" required placeholder="e.g. Sam"></label>
+        ${this.addMemberError ? html`<p class="form-error" role="alert">${this.addMemberError}</p>` : nothing}
+        <button type="submit" class="primary add-member" ?disabled=${this.addingMember}>Add member</button>
+      </form>
+    </section>`;
+  }
+
+  private readonly addMember = async (event: SubmitEvent): Promise<void> => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const displayName = String(new FormData(form).get('displayName') ?? '').trim();
+    this.addingMember = true;
+    this.addMemberError = '';
+    try {
+      await request('/api/members', { method: 'POST', body: JSON.stringify({ displayName }) });
+      form.reset();
+      store.toast(`${displayName} was added to the household.`);
+      store.refresh(['members']);
+    } catch (error) {
+      this.addMemberError = errorMessage(error, 'The member could not be added.');
+    }
+    this.addingMember = false;
+  };
 
   private renderHouseholdSettings(): TemplateResult {
     const session = store.session;

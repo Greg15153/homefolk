@@ -40,6 +40,7 @@ export class PortalNav extends LightElement {
           <a class="account-name profile-link" href="#profile" title="Edit your profile" aria-current=${ifDefined(page === 'profile' ? 'page' : undefined)}>${session?.displayName ?? ''}</a>
           <a class="secondary members-link" href="#members" aria-current=${ifDefined(page === 'members' ? 'page' : undefined)}>Members</a>
           ${store.isOidc ? html`<button type="button" class="secondary sign-out" @click=${this.signOut}>Sign out</button>` : ''}
+          ${store.isLocal ? html`<button type="button" class="secondary sign-out switch-user" @click=${this.signOut}>Switch user</button>` : ''}
         </div>
       </header>
       ${group === 'planner' ? html`<nav class="subnav meal-subnav" aria-label="Meal planning">

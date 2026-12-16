@@ -8,7 +8,7 @@ import { registerRealtimeRoutes } from './api-routes/realtime.js';
 import { registerReminderRoutes } from './api-routes/reminders.js';
 import { registerWorkoutRoutes } from './api-routes/workouts.js';
 import { registerAuth } from './auth.js';
-import { parseTrustProxy, type TrustProxy } from './config.js';
+import { parseTrustProxy, resolveAuthMode, type TrustProxy } from './config.js';
 import { get, type Db } from './db.js';
 import { startMaintenance } from './maintenance.js';
 import { HouseholdEventHub } from './realtime.js';
@@ -87,7 +87,7 @@ export async function createApi(db: Db, options: ApiOptions = {}): Promise<Fasti
 
   await app.register(helmet, {
     contentSecurityPolicy,
-    strictTransportSecurity: production ? { maxAge: 15_552_000, includeSubDomains: true } : false,
+    strictTransportSecurity: production && resolveAuthMode(process.env) !== 'local' ? { maxAge: 15_552_000, includeSubDomains: true } : false,
     crossOriginEmbedderPolicy: false,
   });
 

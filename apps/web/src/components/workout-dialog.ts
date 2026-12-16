@@ -71,7 +71,7 @@ export class WorkoutDialog extends LightElement {
 
   protected override render(): TemplateResult {
     const routine = this.routine;
-    const choices = this.members.filter((member) => !store.isOidc || member.id === store.session?.memberId);
+    const choices = this.members.filter((member) => !store.hasAccounts || member.id === store.session?.memberId);
     const defaultMemberId = routine?.memberId
       ?? (choices.some((member) => member.id === store.myDayMemberId) ? store.myDayMemberId : choices[0]?.id ?? '');
     const todayWeekday = store.today().getDay();

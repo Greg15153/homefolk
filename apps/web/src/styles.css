@@ -669,6 +669,15 @@ meal-plan-dialog, recipe-dialog, task-dialog, workout-dialog, confirm-dialog, re
 .invite-result { margin-bottom: 14px; padding: 12px; border: 1px solid #cfe0d3; border-radius: 10px; background: #f3f8f3; }
 .invite-link-row { display: flex; gap: 8px; }
 .account-panel .secondary { margin-top: 4px; }
+.local-picker, .local-setup { max-width: 560px; }
+.picker-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; margin: 18px 0; padding: 0; list-style: none; }
+.picker-tile { display: grid; justify-items: center; gap: 8px; width: 100%; min-height: 120px; padding: 16px 10px; border: 1px solid #cbd6ca; border-radius: 14px; background: #fff; color: #23332f; font-size: 15px; font-weight: 700; }
+.picker-tile:hover:not(:disabled) { border-color: #1d6452; background: #f3f7f1; }
+.picker-avatar { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: #1d6452; color: #fff; font-size: 20px; font-weight: 800; }
+.picker-name { overflow-wrap: anywhere; }
+.picker-add { margin-top: 8px; }
+.picker-add-row { display: flex; gap: 8px; }
+.picker-add-row input { flex: 1; min-width: 0; }
 .profile-view { max-width: 900px; margin: 0 auto; }
 .profile-view .panel { margin-bottom: 18px; }
 .profile-form, .household-settings-form { display: grid; gap: 14px; max-width: 520px; }
@@ -686,6 +695,8 @@ meal-plan-dialog, recipe-dialog, task-dialog, workout-dialog, confirm-dialog, re
 :root[data-theme='dark'] .confirm-dialog { background: var(--theme-surface); }
 :root[data-theme='dark'] :is(.member-row, .invitation-row, .invite-result) { border-color: var(--theme-border); background: #202b25; }
 :root[data-theme='dark'] :is(.member-role-select, .invite-form input, .invite-link, .profile-form :is(input, select), .household-settings-form :is(input, select)) { background: var(--theme-surface-raised); }
+:root[data-theme='dark'] .picker-tile { border-color: var(--theme-border); background: var(--theme-surface-raised); }
+:root[data-theme='dark'] .picker-tile:hover:not(:disabled) { background: #34443a; }
 :root[data-theme='dark'] .profile-link[aria-current='page'] { color: #8fd3bd; }
 :root[data-theme='dark'] .role-badge { background: #2a3a30; }
 :root[data-theme='dark'] .role-badge.is-owner { background: #3e5a47; }

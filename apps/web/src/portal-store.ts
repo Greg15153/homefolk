@@ -110,6 +110,15 @@ class PortalStore extends EventTarget {
     return this.session?.authMode === 'oidc';
   }
 
+  get isLocal(): boolean {
+    return this.session?.authMode === 'local';
+  }
+
+  /** Identity comes from the signed-in session (Google or pick-your-name) rather than a development profile switcher. */
+  get hasAccounts(): boolean {
+    return this.isOidc || this.isLocal;
+  }
+
   get isOwner(): boolean {
     return this.session?.role === 'owner';
   }
@@ -152,7 +161,7 @@ class PortalStore extends EventTarget {
       this.session = session;
       this.sessionError = session.authenticated ? '' : session.error ?? '';
       if (session.authenticated) {
-        if (session.authMode === 'oidc' && session.memberId) {
+        if (session.authMode !== 'development' && session.memberId) {
           this.myDayMemberId = session.memberId;
           if (!this.accountThemeLoaded) {
             this.themePreference = readThemePreference(`${themeStorageKey}:${session.memberId}`);
@@ -223,7 +232,7 @@ class PortalStore extends EventTarget {
   }
 
   setMyDayMember(id: string): void {
-    if (this.isOidc && id !== this.session?.memberId) {
+    if (this.hasAccounts && id !== this.session?.memberId) {
       this.toast('My Day is personal to your signed-in account.');
       return;
     }
@@ -240,7 +249,7 @@ class PortalStore extends EventTarget {
       persistenceError = true;
     }
     this.emit('my-day');
-    if (!this.isOidc) {
+    if (!this.hasAccounts) {
       void this.loadSession();
       this.profile.markStale();
       if (this.profile.active) void this.profile.load();
@@ -267,7 +276,7 @@ class PortalStore extends EventTarget {
   }
 
   private themeKey(): string {
-    return this.isOidc && this.session?.memberId ? `${themeStorageKey}:${this.session.memberId}` : themeStorageKey;
+    return this.hasAccounts && this.session?.memberId ? `${themeStorageKey}:${this.session.memberId}` : themeStorageKey;
   }
 
   private resources(): Resource<unknown>[] {

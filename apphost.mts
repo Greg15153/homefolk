@@ -9,7 +9,7 @@ const builder = await createBuilder();
 const nodeEnvironment = process.env.NODE_ENV ?? 'development';
 const portalRunMode =
   process.env.PORTAL_RUN_MODE ?? (nodeEnvironment === 'production' ? 'container' : 'development');
-const authMode = process.env.AUTH_MODE ?? 'oidc';
+const authMode = process.env.AUTH_MODE ?? 'local';
 const webPort = Number(process.env.WEB_PORT ?? 5173);
 const apiPort = Number(process.env.API_PORT ?? 3001);
 const useContainer = portalRunMode === 'container';

@@ -17,30 +17,37 @@ fi
 if [ ! -f .env ]; then
   cp .env.example .env
   chmod 600 .env
-  setup_code=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  zone=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)
+  [ -n "$zone" ] || zone=UTC
   sed -i \
-    -e "s|^HOUSEHOLD_SETUP_CODE=.*|HOUSEHOLD_SETUP_CODE=${setup_code}|" \
+    -e "s|^HOUSEHOLD_TIME_ZONE=.*|HOUSEHOLD_TIME_ZONE=${zone}|" \
     -e "s|^PORTAL_UID=.*|PORTAL_UID=$(id -u)|" \
     -e "s|^PORTAL_GID=.*|PORTAL_GID=$(id -g)|" \
     .env
-  echo "Created .env with a generated setup code."
+  echo "Created .env (time zone: ${zone})."
 fi
 
 mkdir -p data
 
-missing=""
-for key in PUBLIC_BASE_URL OIDC_CLIENT_ID OIDC_CLIENT_SECRET; do
-  value=$(sed -n "s/^${key}=//p" .env | head -n 1)
-  case "$value" in
-    ''|*example.com*) missing="$missing $key" ;;
-  esac
-done
-if [ -n "$missing" ]; then
-  echo "Edit .env and set:$missing" >&2
-  echo "Then run ./install.sh again." >&2
-  exit 2
+value() {
+  sed -n "s/^$1=//p" .env | head -n 1
+}
+
+if [ "$(value AUTH_MODE)" = "oidc" ]; then
+  missing=""
+  for key in PUBLIC_BASE_URL OIDC_CLIENT_ID OIDC_CLIENT_SECRET HOUSEHOLD_SETUP_CODE; do
+    [ -n "$(value "$key")" ] || missing="$missing $key"
+  done
+  if [ -n "$missing" ]; then
+    echo "AUTH_MODE=oidc needs these set in .env:$missing" >&2
+    exit 2
+  fi
 fi
 
 docker compose up -d --remove-orphans
 docker compose ps
-echo "Portal started. Setup code (first sign-in only): $(sed -n 's/^HOUSEHOLD_SETUP_CODE=//p' .env)"
+
+port=$(value PORTAL_PORT)
+host=$(hostname -I 2>/dev/null | awk '{print $1}')
+echo
+echo "Portal started. Open http://${host:-<this-server>}:${port:-8080} from any device on your network."

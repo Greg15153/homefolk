@@ -1876,3 +1876,177 @@ test('a browser subscription the server forgot is registered again', async ({ pa
   await expect(panel.getByText('Notifications are on for this device.')).toBeVisible();
   expect(server.posts).toHaveLength(1);
 });
+
+interface LocalState {
+  authenticated: boolean;
+  setupRequired: boolean;
+  members: Array<{ id: string; displayName: string }>;
+  signedInAs: string;
+  calls: Array<{ path: string; body: unknown }>;
+  failNext: { status: number; error: string } | null;
+}
+
+async function routeLocalMode(page: Page, initial: Partial<LocalState> = {}): Promise<LocalState> {
+  const state: LocalState = {
+    authenticated: false,
+    setupRequired: false,
+    members: [{ id: 'member-1', displayName: 'Alex' }, { id: 'member-2', displayName: 'Sam' }],
+    signedInAs: 'member-1',
+    calls: [],
+    failNext: null,
+    ...initial,
+  };
+  await page.route((url) => url.pathname === '/api/session', async (route) => {
+    if (state.authenticated) {
+      const member = household.household.members.find((candidate) => candidate.id === state.signedInAs)!;
+      await route.fulfill({
+        json: {
+          authenticated: true,
+          authMode: 'local',
+          householdId: 'test-household',
+          householdName: 'Test Household',
+          timeZone: 'America/New_York',
+          memberId: member.id,
+          displayName: member.displayName,
+          role: 'owner',
+          csrfToken: 'csrf-token',
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        authenticated: false,
+        authMode: 'local',
+        setupRequired: state.setupRequired,
+        members: state.setupRequired ? [] : state.members,
+        defaultTimeZone: 'UTC',
+      },
+    });
+  });
+  await page.route((url) => url.pathname.startsWith('/api/local/'), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const body = route.request().postDataJSON() as Record<string, string>;
+    state.calls.push({ path, body });
+    if (state.failNext) {
+      const { status, error } = state.failNext;
+      state.failNext = null;
+      await route.fulfill({ status, json: { error } });
+      return;
+    }
+    state.authenticated = true;
+    if (path.endsWith('/sign-in')) state.signedInAs = body.memberId!;
+    state.setupRequired = false;
+    await route.fulfill(path.endsWith('/sign-in') ? { status: 204 } : { status: 201, json: { memberId: 'member-1' } });
+  });
+  await page.route('**/auth/logout', async (route) => {
+    state.authenticated = false;
+    await route.fulfill({ status: 204 });
+  });
+  await page.reload();
+  return state;
+}
+
+test('first run on a home network sets up the household without any account', async ({ page }) => {
+  const state = await routeLocalMode(page, { setupRequired: true });
+  await expect(page.getByRole('heading', { name: 'Welcome to homefolk' })).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/google|setup code|aspire/i);
+  await expect(page.locator('#local-time-zone')).not.toHaveValue('');
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+
+  await page.locator('#local-household-name').fill('  The Smiths ');
+  await page.locator('#local-your-name').fill('Alex');
+  await page.locator('#local-time-zone').fill('America/New_York');
+  await page.getByRole('button', { name: 'Create household' }).click();
+  await expect(page.locator('.main-nav')).toBeVisible();
+  expect(state.calls).toEqual([{
+    path: '/api/local/setup',
+    body: { householdName: 'The Smiths', displayName: 'Alex', timeZone: 'America/New_York' },
+  }]);
+});
+
+test('the picker lists household members and signs in as the chosen one', async ({ page }) => {
+  const state = await routeLocalMode(page);
+  await expect(page.getByRole('heading', { name: "Who's using homefolk?" })).toBeVisible();
+  await expect(page.locator('.picker-tile')).toHaveText([/Alex/, /Sam/]);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 375, height: 700 });
+  await expectAccessible(page);
+
+  await page.getByRole('button', { name: 'Sam' }).click();
+  await expect(page.locator('.profile-link')).toHaveText('Sam');
+  expect(state.calls).toEqual([{ path: '/api/local/sign-in', body: { memberId: 'member-2' } }]);
+});
+
+test('new people can add themselves and see errors inline', async ({ page }) => {
+  const state = await routeLocalMode(page);
+  state.failNext = { status: 409, error: 'That name is already taken.' };
+  await page.getByLabel('New here? Add yourself').fill('Sam');
+  await page.getByRole('button', { name: 'Add me' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'That name is already taken.' })).toBeVisible();
+  await expect(page.locator('.picker-tile')).toHaveCount(2);
+
+  await page.getByLabel('New here? Add yourself').fill('  Robin ');
+  await page.getByRole('button', { name: 'Add me' }).click();
+  await expect(page.locator('.main-nav')).toBeVisible();
+  expect(state.calls.at(-1)).toEqual({ path: '/api/local/sign-up', body: { displayName: 'Robin' } });
+});
+
+test('Switch user returns to the picker and local mode hides Google-only controls', async ({ page }) => {
+  await routeLocalMode(page, { authenticated: true });
+  await expect(page.locator('.sign-out')).toHaveText('Switch user');
+
+  await page.locator('.profile-link').click();
+  await expect(page.locator('.profile-form [name="displayName"]')).toBeVisible();
+  await expect(page.locator('.profile-form [name="email"]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign out everywhere' })).toHaveCount(0);
+
+  await page.locator('.switch-user').click();
+  await expect(page.getByRole('heading', { name: "Who's using homefolk?" })).toBeVisible();
+});
+
+test('local mode adds members directly and has no invitations', async ({ page }) => {
+  await routeLocalMode(page, { authenticated: true });
+  let added: unknown = null;
+  await page.route((url) => url.pathname === '/api/members' && !!url.search === false, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    added = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: { id: 'member-3' } });
+  });
+  await page.locator('.members-link').click();
+  await expect(page.locator('.members-view')).toContainText('add themselves from the sign-in screen');
+  await expect(page.locator('.invite-form, .invitations-panel')).toHaveCount(0);
+  await expectAccessible(page);
+
+  await page.locator('.add-member-panel [name="displayName"]').fill(' Robin ');
+  await page.getByRole('button', { name: 'Add member' }).click();
+  await expect(page.locator('.add-member-panel [name="displayName"]')).toHaveValue('');
+  expect(added).toEqual({ displayName: 'Robin' });
+});
+
+test('reminders explain that they need HTTPS when the page is not a secure context', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
+    Reflect.deleteProperty(window, 'PushManager');
+  });
+  await routeLocalMode(page, { authenticated: true });
+  await page.locator('.profile-link').click();
+  await expect(page.locator('.reminder-device-note[role="status"]')).toContainText('secure (HTTPS) connection');
+  await expect(page.locator('.enable-device')).toHaveCount(0);
+});
+
+test('the app boots over plain HTTP where crypto.randomUUID does not exist', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: undefined });
+  });
+  await routeLocalMode(page, { authenticated: true });
+  await expect(page.locator('.main-nav')).toBeVisible();
+  const clientId = await page.evaluate(() => new URL(window.__householdTestEventSource!.url, window.location.href).searchParams.get('clientId'));
+  expect(clientId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});

@@ -178,7 +178,7 @@ test('AUTH_MODE defaults to oidc and development is never allowed in production'
   assert.equal(resolveAuthMode({}), 'oidc');
   assert.equal(resolveAuthMode({ AUTH_MODE: 'development', NODE_ENV: 'test' }), 'development');
   assert.throws(() => resolveAuthMode({ AUTH_MODE: 'development', NODE_ENV: 'production' }), /production/);
-  assert.throws(() => resolveAuthMode({ AUTH_MODE: 'basic' }), /either/);
+  assert.throws(() => resolveAuthMode({ AUTH_MODE: 'basic' }), /must be "local", "oidc" or "development"/);
 });
 
 test('an unconfigured server starts in oidc mode and asks for OIDC settings', async () => {

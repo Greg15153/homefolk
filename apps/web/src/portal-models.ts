@@ -169,7 +169,7 @@ export interface ShoppingItem {
 
 export interface PortalSession {
   authenticated: boolean;
-  authMode: 'development' | 'oidc';
+  authMode: 'development' | 'oidc' | 'local';
   timeZone?: string;
   householdId?: string;
   householdName?: string;
@@ -182,6 +182,8 @@ export interface PortalSession {
   setupRequired?: boolean;
   setupDisplayName?: string;
   setupEmail?: string;
+  members?: { id: string; displayName: string }[];
+  defaultTimeZone?: string;
   error?: string;
 }
 

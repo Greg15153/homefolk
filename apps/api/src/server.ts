@@ -24,6 +24,10 @@ async function main(): Promise<void> {
     reminders: { enabled: config.remindersEnabled },
   });
 
+  if (config.authMode === 'local') {
+    app.log.warn('Local household mode: anyone who can reach this server can sign in as any member. Do not expose it to the internet.');
+  }
+
   const stopBackups = config.databasePath === ':memory:'
     ? () => undefined
     : startBackupScheduler({

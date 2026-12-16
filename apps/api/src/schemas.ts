@@ -134,6 +134,17 @@ export const householdSettingsInput = z.object({
   timeZone: z.string().trim().min(1).max(64).optional(),
 }).refine((value) => Object.values(value).some((field) => field !== undefined), 'Choose something to update.');
 
+const personName = (label: string) => z.string().trim().min(1, `Enter ${label}.`).max(120, 'Names can be up to 120 characters.');
+
+export const localSetupInput = z.object({
+  householdName: personName('a household name'),
+  displayName: personName('your name'),
+  timeZone: z.string().trim().min(1).max(64).optional(),
+});
+export const localSignInInput = z.object({ memberId: z.string().min(1) });
+export const localSignUpInput = z.object({ displayName: personName('your name') });
+export const memberCreateInput = z.object({ displayName: personName('a name') });
+
 export const memberRoleInput = z.object({ role: z.enum(['owner', 'member']) });
 
 export const invitationInput = z.object({ email: z.string().email().max(254).optional() });

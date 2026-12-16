@@ -4,8 +4,9 @@ import type { AuthMode } from '../config.js';
 import { isValidTimeZone, requireAuth, requireOwner } from '../context.js';
 import { all, get, isoAfter, nowIso, run, transaction, type Db } from '../db.js';
 import { HttpError } from '../errors.js';
+import { createLocalMember, duplicateNameMessage, isDisplayNameTaken } from '../household.js';
 import type { HouseholdEventHub } from '../realtime.js';
-import { householdSettingsInput, idParams, invitationInput, memberRoleInput, profileInput } from '../schemas.js';
+import { householdSettingsInput, idParams, invitationInput, memberCreateInput, memberRoleInput, profileInput } from '../schemas.js';
 import { hashToken, newToken } from '../tokens.js';
 
 const invitationDurationMs = 1000 * 60 * 60 * 24 * 7;
@@ -65,6 +66,10 @@ export function registerMemberRoutes(
       return reply.code(400).send({ error: body.error.issues[0]?.message ?? 'Check your profile details.' });
     }
     const { displayName, dailyCalorieTarget, defaultWeightUnit } = body.data;
+    if (displayName !== undefined && options.authMode === 'local'
+      && isDisplayNameTaken(db, householdId, displayName, memberId)) {
+      return reply.code(409).send({ error: duplicateNameMessage });
+    }
     const result = run(
       db,
       `UPDATE household_members
@@ -99,6 +104,20 @@ export function registerMemberRoutes(
       householdId,
     );
     return reply.code(204).send();
+  });
+
+  app.post('/api/members', async (request, reply) => {
+    const { householdId } = requireAuth(request);
+    if (options.authMode !== 'local') return reply.code(404).send({ error: 'Members are added by invitation.' });
+    const body = memberCreateInput.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: body.error.issues[0]?.message ?? 'Enter a name.' });
+    }
+    const id = transaction(db, () => {
+      if (isDisplayNameTaken(db, householdId, body.data.displayName)) throw new HttpError(409, duplicateNameMessage);
+      return createLocalMember(db, householdId, body.data.displayName);
+    });
+    return reply.code(201).send({ id });
   });
 
   app.patch('/api/members/:id', async (request, reply) => {
@@ -159,6 +178,7 @@ export function registerMemberRoutes(
 
   app.get('/api/invitations', async (request) => {
     const context = requireOwner(request, 'Only household owners can manage invitations.');
+    if (options.authMode === 'local') return [];
     return all(
       db,
       `SELECT i.id, i.email, i.created_at AS createdAt, i.expires_at AS expiresAt,
@@ -175,7 +195,11 @@ export function registerMemberRoutes(
   app.post('/api/invitations', async (request, reply) => {
     const context = requireOwner(request, 'Only household owners can invite members.');
     if (options.authMode !== 'oidc') {
-      return reply.code(409).send({ error: 'Invitations require OIDC authentication.' });
+      return reply.code(409).send({
+        error: options.authMode === 'local'
+          ? 'Invitations are only used with Google sign-in.'
+          : 'Invitations require OIDC authentication.',
+      });
     }
     const parsed = invitationInput.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Enter a valid email address.' });

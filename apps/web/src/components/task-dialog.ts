@@ -106,7 +106,7 @@ export class TaskDialog extends LightElement {
           <label>${editingChore ? 'Next due date' : 'First due date'}<input name="startDate" type="date" required .value=${editingChore?.nextDueDate ?? store.todayKey()}></label>
           <p class="form-hint">${editingChore ? 'Changes apply to the upcoming task on the Board; completed tasks are kept as they were.' : 'Completing a chore creates its next occurrence on the Board. Manage this schedule here.'}</p>
         </fieldset>` : nothing}
-        ${store.isOidc || editingChore ? nothing : html`<label>Created by
+        ${store.hasAccounts || editingChore ? nothing : html`<label>Created by
           <span class="member-picker-control creator-picker">${this.avatar(this.creatorId, '?')}<select class="member-picker-select" name="createdByMemberId" required ?disabled=${Boolean(task)} @change=${(event: Event) => { this.creatorId = (event.currentTarget as HTMLSelectElement).value; }}>
             <option value="" disabled ?selected=${!task?.createdByMemberId}>${task && !task.createdByMemberId ? 'Creator unavailable' : 'Choose a household member'}</option>
             ${this.members.map((member) => html`<option value=${member.id} ?selected=${member.id === task?.createdByMemberId}>${member.displayName}</option>`)}

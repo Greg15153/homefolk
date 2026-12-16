@@ -18,7 +18,7 @@ The appearance menu offers System default, Light mode, and Dark themes. System d
 
 Reminders are personal and off by default. On your **Profile** page you can turn reminders on, then choose which ones you want and when: tasks due, chores due, today's workout and today's meals. Each type has its own on/off switch, time of day and days of the week, and you can pause everything for a day, three days or a week, or switch it all off. At most one notification per type is sent per day, and nothing is sent when there is nothing to report. Times use the household time zone.
 
-Reminders arrive as **Web Push** notifications on each device where you enable them (Profile, *Enable notifications on this device*), even when the app is closed. This needs HTTPS and, on iPhone and iPad (iOS 16.4+), the app added to the Home Screen first. The server sends an encrypted message to the push service run by your browser's vendor (Google, Mozilla or Apple), which delivers it to the device; no account or key setup is required because the server creates its own VAPID keys on first start and keeps them in the database. The server therefore needs outbound HTTPS access. Set `REMINDERS_ENABLED=false` to disable the scheduler, or `VAPID_SUBJECT` to change the contact URL sent to push services (defaults to `PUBLIC_BASE_URL`).
+Reminders arrive as **Web Push** notifications on each device where you enable them (Profile, *Enable notifications on this device*), even when the app is closed. This needs HTTPS (so it isn't available when the portal is opened over plain HTTP on a home network without the optional HTTPS setup) and, on iPhone and iPad (iOS 16.4+), the app added to the Home Screen first. The server sends an encrypted message to the push service run by your browser's vendor (Google, Mozilla or Apple), which delivers it to the device; no account or key setup is required because the server creates its own VAPID keys on first start and keeps them in the database. The server therefore needs outbound HTTPS access. Set `REMINDERS_ENABLED=false` to disable the scheduler, or `VAPID_SUBJECT` to change the contact URL sent to push services (defaults to `PUBLIC_BASE_URL`).
 
 ## Live household updates
 
@@ -30,9 +30,11 @@ Past planned meals are retained in history; deleting a recipe archives it from t
 
 ## Accounts and household setup
 
-Authentication uses OpenID Connect authorization-code login with PKCE, with Google as the default provider. The first verified Google identity to complete household setup with the one-time setup code becomes its owner. Owners can create one-time invitation links that expire after seven days and may optionally be restricted to an email address, revoke pending invitations, change member roles and remove members from the **Members** page. Anyone can sign out of all their devices. Invited users sign in with Google to join. The provider must return a verified email address.
+There are two ways to sign in, chosen with `AUTH_MODE`:
 
-Create a Google OAuth client for a web application and register the portal callback URI exactly. For local development, use `http://localhost:5173/auth/callback`; for deployment, use `https://<your-portal-domain>/auth/callback`. Configure:
+**`local` (default for the Docker bundle): pick your name.** Built for a trusted home network. The first person to open the portal sets up the household (household name, their name, time zone). After that, anyone who opens it sees **Who's using homefolk?**, taps their name, or adds themselves. Each device remembers who you picked for about six months, and **Switch user** in the header returns to the list. No accounts, no Google, no HTTPS and no reverse proxy are needed. Everyone is treated as a household manager and can add or remove members, so **anyone who can reach the server can sign in as any member: keep it on your home network and never expose it to the internet.** Reminders and "Install app" need HTTPS (browsers only allow them on secure pages); see [deploy/README.md](./deploy/README.md#optional-https).
+
+**`oidc`: Google sign-in, for when you want real accounts.** Authentication uses OpenID Connect authorization-code login with PKCE, with Google as the default provider. The first verified Google identity to complete household setup with the one-time setup code becomes its owner. Owners can create one-time invitation links that expire after seven days and may optionally be restricted to an email address, revoke pending invitations, change member roles and remove members from the **Members** page. Anyone can sign out of all their devices. This mode requires HTTPS. Create a Google OAuth client for a web application and register the portal callback URI exactly (`http://localhost:5173/auth/callback` for local development, `https://<your-portal-domain>/auth/callback` for deployment), then configure:
 
 - `AUTH_MODE=oidc`
 - `PUBLIC_BASE_URL` — the browser-facing portal URL, including scheme and host.
@@ -42,9 +44,7 @@ Create a Google OAuth client for a web application and register the portal callb
 - `HOUSEHOLD_SETUP_CODE` — required in production. Generate a high-entropy code and keep it secret; it becomes unusable after the first household owner is set up.
 - `HOUSEHOLD_TIME_ZONE` — optional IANA time zone for the first household; defaults to `UTC`.
 
-The API derives household/member identity from its authenticated session, uses HTTP-only session cookies and CSRF tokens, and enforces member ownership for personal workouts and ratings. `AUTH_MODE` defaults to `oidc`; the unauthenticated developer mode must be requested explicitly and is refused in production. Production requires `NODE_ENV=production`; session cookies are then marked Secure. Set `TRUST_PROXY=true` when running behind a reverse proxy so rate limits see real client addresses (the Compose file does this). The first household's time zone is stored in the database and used for date-sensitive API decisions.
-
-For local development, copy `deploy/.env.development.example` to `.env` only if you want to seed optional URL overrides. Aspire exposes `public-base-url`, `oidc-issuer`, `oidc-redirect-uri`, `google-oauth-client-id`, and `google-oauth-client-secret` as parameters; it prompts for missing required credentials and masks the secret. Restart the API resource to apply credential or OIDC changes; if you change `public-base-url`, restart both API and Web.
+Both modes use HTTP-only session cookies and CSRF tokens, and the API enforces member ownership for personal workouts and ratings. In `oidc` mode with `NODE_ENV=production` session cookies are marked Secure; set `TRUST_PROXY=true` when running behind a reverse proxy so rate limits see real client addresses. `AUTH_MODE=development` (a seeded demo household with a profile switcher) must be requested explicitly and is refused in production. Moving a household from `local` to Google accounts later is not automated yet.
 
 ## Run locally
 
@@ -61,7 +61,7 @@ npm --prefix apps/web install
 npm run dev
 ```
 
-Aspire runs the API (port `3001`, SQLite file in `./data/household.db`) and the Vite frontend (port `5173`, proxying `/api` and `/auth` to the API) with fast reloads, and sends traces and metrics to the Aspire dashboard. `API_PORT` and `WEB_PORT` change the ports. Aspire prompts for the Google OAuth credentials and generates and persists the one-time household setup code, printed in the API startup logs; set `HOUSEHOLD_SETUP_CODE` in `.env` to choose your own. Register `http://localhost:5173/auth/callback` as the redirect URI for local development.
+Aspire runs the API (port `3001`, SQLite file in `./data/household.db`) and the Vite frontend (port `5173`, proxying `/api` and `/auth` to the API) with fast reloads, and sends traces and metrics to the Aspire dashboard. `API_PORT` and `WEB_PORT` change the ports. By default it runs in `local` mode, so the first visit lets you create the household and pick your name. To try Google sign-in set `AUTH_MODE=oidc`: Aspire then prompts for the Google OAuth credentials and generates and persists the one-time household setup code, printed in the API startup logs (set `HOUSEHOLD_SETUP_CODE` in `.env` to choose your own); register `http://localhost:5173/auth/callback` as the redirect URI.
 
 To skip Google sign-in on your own machine, run with `AUTH_MODE=development`: this seeds a demo household and lets you switch demo profiles. Never expose it outside a trusted environment.
 
@@ -73,7 +73,7 @@ To run the production image under Aspire, set `PORTAL_RUN_MODE=container` before
 npm run package        # builds the image and writes build/household-portal-<version>.tar.gz
 ```
 
-Copy that single tarball to a Linux server with Docker, extract it, and run `./install.sh`. See [deploy/README.md](./deploy/README.md) for Google setup, HTTPS options, backups, restore and updates.
+Copy that single tarball to a Linux server with Docker, extract it, and run `./install.sh`. See [deploy/README.md](./deploy/README.md) for installing, optional HTTPS and Google sign-in, backups, restore and updates.
 
 The production image contains the API, the built web app and nothing else; data lives in one SQLite file (`/data/household.db`) with automatic online backups.
 

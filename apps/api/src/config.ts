@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 
-export type AuthMode = 'development' | 'oidc';
+export type AuthMode = 'development' | 'oidc' | 'local';
 export type TrustProxy = boolean | string[];
 
 export interface AppConfig {
@@ -19,8 +19,8 @@ export interface AppConfig {
 
 export function resolveAuthMode(env: NodeJS.ProcessEnv = process.env): AuthMode {
   const mode = env.AUTH_MODE || 'oidc';
-  if (mode !== 'development' && mode !== 'oidc') {
-    throw new Error('AUTH_MODE must be either "development" or "oidc".');
+  if (mode !== 'development' && mode !== 'oidc' && mode !== 'local') {
+    throw new Error('AUTH_MODE must be "local", "oidc" or "development".');
   }
   if (mode === 'development' && env.NODE_ENV === 'production') {
     throw new Error('Development authentication cannot be enabled in production.');

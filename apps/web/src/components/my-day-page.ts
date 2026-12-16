@@ -38,7 +38,7 @@ export class MyDayPage extends LightElement {
   }
 
   private renderHeading(members: Member[], member: Member | undefined): TemplateResult {
-    const picker = store.isOidc
+    const picker = store.hasAccounts
       ? html`<span class="my-day-profile">Your profile: ${member?.displayName ?? ''}</span>`
       : html`<label class="my-day-profile">Your profile<select class="my-day-member-select" aria-label="Choose your household profile" @change=${(event: Event) => store.setMyDayMember((event.currentTarget as HTMLSelectElement).value)}><option value="" disabled ?selected=${!member}>Choose a household member</option>${members.map((item) => html`<option value=${item.id} ?selected=${item.id === member?.id}>${item.displayName}</option>`)}</select></label>`;
     return html`<header class="my-day-heading"><div><p class="eyebrow">YOUR DAY, IN ONE PLACE</p><h1 id="my-day-heading">My <span>day.</span></h1><p class="subheading">${headingDate.format(store.today())} · Today, plus what’s coming up this week.</p></div>${picker}</header>`;
