@@ -21,6 +21,7 @@ async function main(): Promise<void> {
     trustProxy: config.trustProxy,
     webDist: config.webDist,
     maintenance: true,
+    reminders: { enabled: config.remindersEnabled },
   });
 
   const stopBackups = config.databasePath === ':memory:'

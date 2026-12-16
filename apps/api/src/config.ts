@@ -12,6 +12,7 @@ export interface AppConfig {
   backupHourUtc: number;
   backupRetentionDays: number;
   webDist: string;
+  remindersEnabled: boolean;
   host: string;
   port: number;
 }
@@ -62,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     backupHourUtc: integerFromEnv(env.BACKUP_HOUR_UTC, 2, 0, 23, 'BACKUP_HOUR_UTC'),
     backupRetentionDays: integerFromEnv(env.BACKUP_RETENTION_DAYS, 14, 1, 3650, 'BACKUP_RETENTION_DAYS'),
     webDist: resolve(env.WEB_DIST || './public'),
+    remindersEnabled: env.REMINDERS_ENABLED !== 'false',
     host: env.HOST || '0.0.0.0',
     port: integerFromEnv(env.PORT, 3001, 0, 65535, 'PORT'),
   };

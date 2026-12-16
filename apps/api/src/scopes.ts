@@ -21,6 +21,7 @@ export function deriveScopes(method: string, url: string): Scope[] {
   const path = url.split('?', 1)[0] ?? url;
   const verb = method.toUpperCase();
 
+  if (hasPrefix(path, '/api/reminders')) return [];
   if (verb === 'DELETE' && /^\/api\/members\/[^/]+\/?$/.test(path)) return [...allScopes];
   if (hasPrefix(path, '/api/meals')) return ['meals', 'plan', 'shopping', 'history'];
   if (verb === 'PUT' && /^\/api\/plan-entries\/[^/]+\/ratings\/?$/.test(path)) return ['meals', 'history'];

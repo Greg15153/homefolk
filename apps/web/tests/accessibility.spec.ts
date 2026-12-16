@@ -141,6 +141,154 @@ async function openChores(page: Page): Promise<void> {
   await page.locator('.household-subnav [data-section="chores"]').click();
 }
 
+type MockReminderDevice = { id: string; label: string; endpoint: string; createdAt: string; lastSuccessAt: string | null };
+
+type MockReminders = {
+  pushAvailable: boolean;
+  publicKey: string | null;
+  timeZone: string;
+  settings: {
+    enabled: boolean;
+    pausedUntil: string | null;
+    rules: Array<{ type: string; enabled: boolean; time: string; days: number[] }>;
+  };
+  devices: MockReminderDevice[];
+};
+
+const allDays = [0, 1, 2, 3, 4, 5, 6];
+
+function reminderState(overrides: Partial<MockReminders> = {}): MockReminders {
+  return {
+    pushAvailable: true,
+    publicKey: '-__-AQID',
+    timeZone: 'America/New_York',
+    settings: {
+      enabled: false,
+      pausedUntil: null,
+      rules: [
+        { type: 'tasks', enabled: true, time: '08:00', days: allDays },
+        { type: 'chores', enabled: true, time: '08:00', days: allDays },
+        { type: 'workouts', enabled: true, time: '07:30', days: allDays },
+        { type: 'meals', enabled: false, time: '16:00', days: allDays },
+      ],
+    },
+    devices: [],
+    ...overrides,
+  };
+}
+
+const thisDeviceEndpoint = 'https://push.example.test/send/this-device';
+
+function reminderDevice(overrides: Partial<MockReminderDevice> = {}): MockReminderDevice {
+  return {
+    id: 'device-1',
+    label: 'Safari on iPhone',
+    endpoint: 'https://push.example.test/send/phone',
+    createdAt: '2025-03-01T15:00:00.000Z',
+    lastSuccessAt: null,
+    ...overrides,
+  };
+}
+
+type ReminderServer = {
+  state: MockReminders;
+  puts: unknown[];
+  posts: unknown[];
+  deletes: string[];
+  tests: number;
+  testResponse: { status: number; json: unknown };
+};
+
+async function mockReminders(page: Page, overrides: Partial<MockReminders> = {}): Promise<ReminderServer> {
+  const server: ReminderServer = {
+    state: reminderState(overrides),
+    puts: [],
+    posts: [],
+    deletes: [],
+    tests: 0,
+    testResponse: { status: 200, json: { sent: 1 } },
+  };
+  await page.route('**/api/reminders**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    if (path === '/api/reminders' && method === 'GET') {
+      await route.fulfill({ json: server.state });
+    } else if (path === '/api/reminders' && method === 'PUT') {
+      const body = request.postDataJSON() as MockReminders['settings'];
+      server.puts.push(body);
+      server.state = { ...server.state, settings: body };
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/reminders/devices' && method === 'POST') {
+      const body = request.postDataJSON() as { endpoint: string; label?: string };
+      server.posts.push(body);
+      server.state = {
+        ...server.state,
+        devices: [reminderDevice({ id: 'device-new', label: body.label ?? '', endpoint: body.endpoint }), ...server.state.devices],
+      };
+      await route.fulfill({ status: 201, json: { id: 'device-new' } });
+    } else if (path.startsWith('/api/reminders/devices/') && method === 'DELETE') {
+      const id = path.split('/').at(-1)!;
+      server.deletes.push(id);
+      server.state = { ...server.state, devices: server.state.devices.filter((device) => device.id !== id) };
+      await route.fulfill({ status: 204 });
+    } else if (path === '/api/reminders/test' && method === 'POST') {
+      server.tests++;
+      await route.fulfill({ status: server.testResponse.status, json: server.testResponse.json });
+    } else {
+      await route.fulfill({ status: 404, json: { error: 'Unexpected test request.' } });
+    }
+  });
+  return server;
+}
+
+type PushStub = { permission: NotificationPermission; grant: boolean; subscribed: boolean };
+
+async function stubPush(page: Page, options: PushStub): Promise<void> {
+  await page.addInitScript(({ permission, grant, subscribed, endpoint }) => {
+    const calls = { subscribe: [] as unknown[], unsubscribed: 0, requested: 0 };
+    const testWindow = window as unknown as { __push: typeof calls };
+    testWindow.__push = calls;
+    class FakeNotification {
+      static permission: NotificationPermission = permission;
+      static requestPermission(): Promise<NotificationPermission> {
+        calls.requested++;
+        FakeNotification.permission = grant ? 'granted' : 'denied';
+        return Promise.resolve(FakeNotification.permission);
+      }
+    }
+    Object.defineProperty(window, 'Notification', { configurable: true, value: FakeNotification });
+    let current: unknown = null;
+    const subscription = {
+      endpoint,
+      options: { applicationServerKey: null },
+      toJSON: () => ({ endpoint, keys: { p256dh: 'p256dh-key', auth: 'auth-key' } }),
+      unsubscribe: () => {
+        current = null;
+        calls.unsubscribed++;
+        return Promise.resolve(true);
+      },
+    };
+    if (subscribed) current = subscription;
+    const pushManager = {
+      getSubscription: () => Promise.resolve(current),
+      subscribe: (init: { userVisibleOnly: boolean; applicationServerKey: ArrayBuffer }) => {
+        calls.subscribe.push({ userVisibleOnly: init.userVisibleOnly, key: Array.from(new Uint8Array(init.applicationServerKey)) });
+        current = subscription;
+        return Promise.resolve(subscription);
+      },
+    };
+    Object.defineProperty(navigator.serviceWorker, 'ready', { configurable: true, get: () => Promise.resolve({ pushManager }) });
+  }, { ...options, endpoint: thisDeviceEndpoint });
+}
+
+async function openProfile(page: Page): Promise<void> {
+  await page.reload();
+  await page.locator('.profile-link').click();
+  await expect(page).toHaveURL(/#profile$/);
+  await expect(page.locator('.reminders-panel')).toBeVisible();
+}
+
 test.beforeEach(async ({ page }) => {
   let tasks: MockTask[] = household.tasks.map((task) => ({ ...task }));
   let archivedTasks: MockTask[] = [];
@@ -195,6 +343,8 @@ test.beforeEach(async ({ page }) => {
     } else if (path === '/api/profile' && route.request().method() === 'PATCH') {
       profileOverrides = { ...profileOverrides, ...(route.request().postDataJSON() as Record<string, unknown>) };
       await route.fulfill({ status: 204 });
+    } else if (path === '/api/reminders' && route.request().method() === 'GET') {
+      await route.fulfill({ json: reminderState() });
     } else if (path === '/api/members') {
       await route.fulfill({ json: household.household.members });
     } else if (path === '/api/meals' && route.request().method() === 'GET') {
@@ -1449,4 +1599,280 @@ test('members edit their own profile and the default workout unit follows it', a
   await page.locator('.main-nav [data-page="workouts"]').click();
   await page.locator('.add-workout').click();
   await expect(page.locator('.workout-form [name="weightUnit"]')).toHaveValue('kg');
+});
+
+test('reminders panel shows opt-in defaults, keeps sessions last and has no axe violations', async ({ page }) => {
+  await mockReminders(page);
+  await stubPush(page, { permission: 'default', grant: true, subscribed: false });
+  await openProfile(page);
+
+  const panel = page.locator('.reminders-panel');
+  await expect(panel.getByRole('heading', { name: 'Reminders', level: 2 })).toBeVisible();
+  await expect(panel.getByRole('checkbox', { name: 'Send me reminders' })).not.toBeChecked();
+  await expect(panel.getByLabel('Pause reminders')).toHaveValue('');
+  await expect(panel.getByLabel('Pause reminders')).toBeDisabled();
+  await expect(panel.getByRole('button', { name: 'Enable notifications on this device' })).toBeVisible();
+  await expect(panel.getByText('No devices are set up for notifications yet.')).toBeVisible();
+
+  const cards = panel.locator('.reminder-card');
+  await expect(cards).toHaveCount(4);
+  await expect(cards.locator('.reminder-switch span')).toHaveText(['Tasks due', 'Chores due', 'Today’s workout', 'Today’s meals']);
+  expect(await cards.locator('[type="time"]').evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value))).toEqual(['08:00', '08:00', '07:30', '16:00']);
+  await expect(cards.nth(0).getByRole('checkbox', { name: 'Tasks due' })).toBeChecked();
+  await expect(cards.nth(3).getByRole('checkbox', { name: 'Today’s meals' })).not.toBeChecked();
+  await expect(cards.nth(0).locator('[name="tasks-days"]:checked')).toHaveCount(7);
+  await expect(cards.locator('.reminder-switch input, [type="time"], [name$="-days"]').first()).toBeDisabled();
+  expect(await cards.locator('input:not(:disabled)').count()).toBe(0);
+
+  const order = await page.locator('.profile-view section[aria-labelledby]').evaluateAll((sections) => sections.map((section) => section.getAttribute('aria-labelledby')));
+  expect(order.at(-1)).toBe('account-heading');
+  expect(order.indexOf('reminders-heading')).toBe(order.length - 2);
+
+  await expectAccessible(page);
+  await panel.getByRole('checkbox', { name: 'Send me reminders' }).check();
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expectAccessible(page);
+  await panel.getByRole('checkbox', { name: 'Send me reminders' }).uncheck();
+  await expectAccessible(page);
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expectAccessible(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('saving reminder settings sends the exact PUT body and enforces the master and type switches', async ({ page }) => {
+  const server = await mockReminders(page);
+  await stubPush(page, { permission: 'default', grant: true, subscribed: false });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  const card = (type: string) => panel.locator(`.reminder-card[data-type="${type}"]`);
+
+  await expect(card('tasks').locator('[type="time"]')).toBeDisabled();
+  await panel.getByRole('checkbox', { name: 'Send me reminders' }).check();
+  await expect(card('tasks').locator('[type="time"]')).toBeEnabled();
+  await expect(card('tasks').locator('fieldset')).not.toHaveAttribute('disabled');
+  await expect(card('meals').getByRole('checkbox', { name: 'Today’s meals' })).toBeEnabled();
+  await expect(card('meals').locator('[type="time"]')).toBeDisabled();
+  await expect(card('meals').locator('fieldset')).toHaveAttribute('disabled', '');
+  await expect(card('meals').locator('[name="meals-days"]').first()).toBeDisabled();
+
+  await card('tasks').getByRole('checkbox', { name: 'Tasks due' }).uncheck();
+  await expect(card('tasks').locator('[type="time"]')).toBeDisabled();
+  await expect(card('tasks').locator('[name="tasks-days"]').first()).toBeDisabled();
+  await card('tasks').getByRole('checkbox', { name: 'Tasks due' }).check();
+  await expect(card('tasks').locator('[type="time"]')).toBeEnabled();
+
+  await card('meals').getByRole('checkbox', { name: 'Today’s meals' }).check();
+  await expect(card('meals').locator('[type="time"]')).toBeEnabled();
+  await card('meals').locator('[type="time"]').fill('17:45');
+  await card('workouts').locator('[type="time"]').fill('06:15');
+  await card('tasks').getByText('Sat', { exact: true }).click();
+  await card('tasks').getByText('Sun', { exact: true }).click();
+  await card('chores').getByRole('checkbox', { name: 'Chores due' }).uncheck();
+  await panel.getByLabel('Pause reminders').selectOption('3d');
+
+  const before = Date.now();
+  const saveRequest = page.waitForRequest((request) => request.url().endsWith('/api/reminders') && request.method() === 'PUT');
+  await panel.getByRole('button', { name: 'Save reminder settings' }).click();
+  const body = (await saveRequest).postDataJSON() as { enabled: boolean; pausedUntil: string; rules: unknown };
+  const pausedMs = Date.parse(body.pausedUntil) - before;
+  expect(pausedMs).toBeGreaterThan(72 * 3_600_000 - 60_000);
+  expect(pausedMs).toBeLessThan(72 * 3_600_000 + 60_000);
+  expect(body).toEqual({
+    enabled: true,
+    pausedUntil: body.pausedUntil,
+    rules: [
+      { type: 'tasks', enabled: true, time: '08:00', days: [1, 2, 3, 4, 5] },
+      { type: 'chores', enabled: false, time: '08:00', days: allDays },
+      { type: 'workouts', enabled: true, time: '06:15', days: allDays },
+      { type: 'meals', enabled: true, time: '17:45', days: allDays },
+    ],
+  });
+  expect(server.puts).toHaveLength(1);
+  await expect(page.locator('.toast, [role="status"]').filter({ hasText: 'Reminder settings saved.' })).toBeVisible();
+  await expect(panel.getByLabel('Pause reminders')).toHaveValue('current');
+  await expect(panel.getByRole('checkbox', { name: 'Send me reminders' })).toBeChecked();
+
+  await card('workouts').locator('[name="workouts-days"]').evaluateAll((boxes) => boxes.forEach((box) => (box as HTMLInputElement).click()));
+  await panel.getByRole('button', { name: 'Save reminder settings' }).click();
+  await expect(panel.getByRole('alert').filter({ hasText: 'Choose at least one day for today’s workout reminders.' })).toBeVisible();
+  expect(server.puts).toHaveLength(1);
+});
+
+test('reminder save failures show the server message and keep the edits', async ({ page }) => {
+  await mockReminders(page);
+  await page.route('**/api/reminders', async (route) => {
+    if (route.request().method() === 'PUT') await route.fulfill({ status: 400, json: { error: 'time must be HH:MM' } });
+    else await route.fallback();
+  });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  await panel.getByRole('checkbox', { name: 'Send me reminders' }).check();
+  await panel.getByRole('button', { name: 'Save reminder settings' }).click();
+  await expect(panel.getByRole('alert')).toHaveText('time must be HH:MM');
+  await expect(panel.getByRole('checkbox', { name: 'Send me reminders' })).toBeChecked();
+});
+
+test('a paused reminder shows its end and can be resumed or changed', async ({ page }) => {
+  const pausedUntil = new Date(Date.now() + 2 * 86_400_000).toISOString();
+  const server = await mockReminders(page, { settings: { ...reminderState().settings, enabled: true, pausedUntil } });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+
+  await expect(panel.getByLabel('Pause reminders')).toHaveValue('current');
+  await expect(panel.locator('.reminder-paused')).toContainText('Paused until');
+  await panel.getByRole('button', { name: 'Resume now' }).click();
+  await expect(panel.getByLabel('Pause reminders')).toHaveValue('');
+  await expect(panel.locator('.reminder-paused')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save reminder settings' }).click();
+  await expect.poll(() => server.puts.length).toBe(1);
+  expect(server.puts[0]).toMatchObject({ enabled: true, pausedUntil: null });
+
+  await panel.getByLabel('Pause reminders').selectOption('7d');
+  await expect(panel.locator('.reminder-paused')).toContainText('Paused until');
+  await panel.getByLabel('Pause reminders').selectOption('');
+  await expect(panel.locator('.reminder-paused')).toHaveCount(0);
+});
+
+test('devices are listed, flagged when current and removed after confirmation', async ({ page }) => {
+  const server = await mockReminders(page, {
+    devices: [
+      reminderDevice({ id: 'device-1', label: 'Safari on iPhone', lastSuccessAt: '2025-03-02T12:00:00.000Z' }),
+      reminderDevice({ id: 'device-2', label: 'Chrome on Windows', endpoint: thisDeviceEndpoint }),
+    ],
+  });
+  await stubPush(page, { permission: 'granted', grant: true, subscribed: true });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+
+  await expect(panel.getByText('Notifications are on for this device.')).toBeVisible();
+  const rows = panel.locator('.device-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Safari on iPhone');
+  await expect(rows.nth(0)).toContainText('Last delivery');
+  await expect(rows.nth(0).locator('.role-badge')).toHaveCount(0);
+  await expect(rows.nth(1)).toContainText('No deliveries yet');
+  await expect(rows.nth(1).locator('.role-badge')).toHaveText('This device');
+  await expectAccessible(page);
+
+  await panel.getByRole('button', { name: 'Remove Safari on iPhone' }).click();
+  await expect(page.locator('.confirm-dialog')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  expect(server.deletes).toEqual([]);
+  await panel.getByRole('button', { name: 'Remove Safari on iPhone' }).click();
+  await page.locator('.confirm-accept').click();
+  await expect(rows).toHaveCount(1);
+  expect(server.deletes).toEqual(['device-1']);
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribed: number } }).__push.unsubscribed)).toBe(0);
+
+  await panel.getByRole('button', { name: 'Remove Chrome on Windows' }).click();
+  await page.locator('.confirm-accept').click();
+  await expect(panel.getByText('No devices are set up for notifications yet.')).toBeVisible();
+  expect(server.deletes).toEqual(['device-1', 'device-2']);
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribed: number } }).__push.unsubscribed)).toBe(1);
+  await expect(panel.getByRole('button', { name: 'Enable notifications on this device' })).toBeVisible();
+});
+
+test('browsers without push support explain what to do', async ({ page }) => {
+  await mockReminders(page);
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'PushManager');
+  });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  await expect(panel.getByText('does not support push notifications')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Enable notifications on this device' })).toHaveCount(0);
+  await expectAccessible(page);
+});
+
+test('iPhone and iPad browsers are told to add the app to the Home Screen', async ({ page }) => {
+  await mockReminders(page);
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'PushManager');
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.4 Mobile/15E148 Safari/604.1',
+    });
+  });
+  await openProfile(page);
+  await expect(page.locator('.reminders-panel')).toContainText('add this app to your Home Screen');
+  await expect(page.locator('.reminders-panel')).toContainText('iOS 16.4');
+});
+
+test('blocked notification permission is explained', async ({ page }) => {
+  await mockReminders(page);
+  await stubPush(page, { permission: 'denied', grant: false, subscribed: false });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  await expect(panel.getByText('Notifications are blocked for this site.')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Enable notifications on this device' })).toHaveCount(0);
+  await expectAccessible(page);
+});
+
+test('reminders are unavailable when the server has no push keys', async ({ page }) => {
+  await mockReminders(page, { pushAvailable: false, publicKey: null });
+  await stubPush(page, { permission: 'default', grant: true, subscribed: false });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  await expect(panel.getByText('Reminders are not available on this server yet.')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Enable notifications on this device' })).toBeDisabled();
+  await expectAccessible(page);
+});
+
+test('enabling notifications on this device subscribes, registers it and supports tests and turning off', async ({ page }) => {
+  const server = await mockReminders(page);
+  await stubPush(page, { permission: 'default', grant: true, subscribed: false });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+
+  const registerRequest = page.waitForRequest((request) => request.url().endsWith('/api/reminders/devices') && request.method() === 'POST');
+  await panel.getByRole('button', { name: 'Enable notifications on this device' }).click();
+  expect((await registerRequest).postDataJSON()).toEqual({
+    endpoint: thisDeviceEndpoint,
+    keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+    label: expect.stringMatching(/^Chrome on /),
+  });
+  const calls = await page.evaluate(() => (window as unknown as { __push: { subscribe: unknown[]; requested: number } }).__push);
+  expect(calls.requested).toBe(1);
+  expect(calls.subscribe).toEqual([{ userVisibleOnly: true, key: [251, 255, 254, 1, 2, 3] }]);
+  await expect(panel.getByText('Notifications are on for this device.')).toBeVisible();
+  await expect(panel.locator('.device-row .role-badge')).toHaveText('This device');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expectAccessible(page);
+
+  await panel.getByRole('button', { name: 'Send a test notification' }).click();
+  await expect(page.locator('.toast, [role="status"]').filter({ hasText: 'Test notification sent to 1 device.' })).toBeVisible();
+  expect(server.tests).toBe(1);
+
+  server.testResponse = { status: 409, json: { error: 'Enable notifications on a device first.' } };
+  await panel.getByRole('button', { name: 'Send a test notification' }).click();
+  await expect(panel.getByRole('alert')).toHaveText('Enable notifications on a device first.');
+
+  await panel.getByRole('button', { name: 'Turn off on this device' }).click();
+  await expect(panel.getByRole('button', { name: 'Enable notifications on this device' })).toBeVisible();
+  expect(server.deletes).toEqual(['device-new']);
+  expect(await page.evaluate(() => (window as unknown as { __push: { unsubscribed: number } }).__push.unsubscribed)).toBe(1);
+  await expect(panel.locator('.device-row')).toHaveCount(0);
+});
+
+test('declining the permission prompt leaves the device unregistered', async ({ page }) => {
+  const server = await mockReminders(page);
+  await stubPush(page, { permission: 'default', grant: false, subscribed: false });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  await panel.getByRole('button', { name: 'Enable notifications on this device' }).click();
+  await expect(panel.getByRole('alert')).toContainText('blocked');
+  expect(server.posts).toEqual([]);
+});
+
+test('a browser subscription the server forgot is registered again', async ({ page }) => {
+  const server = await mockReminders(page);
+  await stubPush(page, { permission: 'granted', grant: true, subscribed: true });
+  await openProfile(page);
+  const panel = page.locator('.reminders-panel');
+  await expect(panel.getByText('Notifications are off for this device.')).toBeVisible();
+  await panel.getByRole('button', { name: 'Enable notifications on this device' }).click();
+  await expect(panel.getByText('Notifications are on for this device.')).toBeVisible();
+  expect(server.posts).toHaveLength(1);
 });

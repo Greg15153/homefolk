@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isCalendarDate, isMondayDate } from './domain.js';
+import { reminderTypes } from './reminders.js';
 
 export const idParams = z.object({ id: z.string().min(1) });
 
@@ -140,4 +141,50 @@ export const invitationInput = z.object({ email: z.string().email().max(254).opt
 export const setupInput = z.object({
   code: z.string().trim().min(1).max(128),
   householdName: z.string().trim().min(1).max(120),
+});
+
+const base64urlBytes = (value: string): number | null =>
+  /^[A-Za-z0-9_-]+={0,2}$/.test(value) ? Buffer.from(value, 'base64url').length : null;
+
+function isPushEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:'
+      && url.username === '' && url.password === ''
+      && host.includes('.') && !host.startsWith('[') && !/^[\d.]+$/.test(host)
+      && host !== 'localhost' && !host.endsWith('.localhost') && !host.endsWith('.local')
+      && !host.endsWith('.internal');
+  } catch {
+    return false;
+  }
+}
+
+export const reminderRuleInput = z.object({
+  type: z.enum(reminderTypes, 'Unknown reminder type.'),
+  enabled: z.boolean(),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be in HH:MM format.'),
+  days: z.array(z.number().int().min(0).max(6)).min(1, 'Choose at least one day.').max(7)
+    .refine((days) => new Set(days).size === days.length, 'Choose each day only once.'),
+});
+
+export const reminderSettingsInput = z.object({
+  enabled: z.boolean(),
+  pausedUntil: z.iso.datetime({ offset: true, message: 'Pause time must be an ISO date and time.' }).nullable(),
+  rules: z.array(reminderRuleInput).length(reminderTypes.length, 'Provide each reminder type exactly once.')
+    .refine(
+      (rules) => new Set(rules.map((rule) => rule.type)).size === reminderTypes.length,
+      'Provide each reminder type exactly once.',
+    ),
+});
+
+export type ReminderSettingsInput = z.infer<typeof reminderSettingsInput>;
+
+export const pushDeviceInput = z.object({
+  endpoint: z.string().max(2048).refine(isPushEndpoint, 'Push endpoint must be an https URL from a push service.'),
+  keys: z.object({
+    p256dh: z.string().max(200).refine((value) => base64urlBytes(value) === 65, 'Invalid push key.'),
+    auth: z.string().max(100).refine((value) => base64urlBytes(value) === 16, 'Invalid push key.'),
+  }),
+  label: z.string().trim().max(80, 'Device names can be up to 80 characters.').optional(),
 });

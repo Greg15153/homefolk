@@ -5,12 +5,20 @@ import { registerHouseholdRoutes } from './api-routes/household.js';
 import { registerMealRoutes } from './api-routes/meals.js';
 import { registerMemberRoutes } from './api-routes/members.js';
 import { registerRealtimeRoutes } from './api-routes/realtime.js';
+import { registerReminderRoutes } from './api-routes/reminders.js';
 import { registerWorkoutRoutes } from './api-routes/workouts.js';
 import { registerAuth } from './auth.js';
 import { parseTrustProxy, type TrustProxy } from './config.js';
 import { get, type Db } from './db.js';
 import { startMaintenance } from './maintenance.js';
 import { HouseholdEventHub } from './realtime.js';
+import {
+  createWebPushSender,
+  ensureVapidKeys,
+  startReminderScheduler,
+  vapidSubject,
+  type PushSender,
+} from './reminders.js';
 import { deriveScopes } from './scopes.js';
 import { registerWebApp } from './static.js';
 
@@ -20,6 +28,18 @@ export interface ApiOptions {
   trustProxy?: TrustProxy;
   webDist?: string;
   maintenance?: boolean;
+  reminders?: ReminderOptions;
+}
+
+export interface ReminderOptions {
+  /** Turns push reminders on (VAPID keys, test endpoint, scheduler). Off unless requested. */
+  enabled?: boolean;
+  /** Replaces the web-push sender, e.g. in tests. */
+  sender?: PushSender;
+  /** Set to false to skip the background timer (tests drive `runReminderTick` themselves). */
+  schedule?: boolean;
+  now?: () => Date;
+  intervalMs?: number;
 }
 
 const contentSecurityPolicy = {
@@ -107,12 +127,15 @@ export async function createApi(db: Db, options: ApiOptions = {}): Promise<Fasti
       && reply.statusCode >= 200
       && reply.statusCode < 300
       && request.authContext) {
-      const clientId = request.headers['x-household-client-id'];
-      eventHub.publish(
-        request.authContext.householdId,
-        typeof clientId === 'string' ? clientId : null,
-        deriveScopes(request.method, request.url),
-      );
+      const scopes = deriveScopes(request.method, request.url);
+      if (scopes.length > 0) {
+        const clientId = request.headers['x-household-client-id'];
+        eventHub.publish(
+          request.authContext.householdId,
+          typeof clientId === 'string' ? clientId : null,
+          scopes,
+        );
+      }
     }
     done();
   });
@@ -123,10 +146,28 @@ export async function createApi(db: Db, options: ApiOptions = {}): Promise<Fasti
     app.addHook('onClose', async () => stopMaintenance());
   }
 
+  const reminders = options.reminders;
+  const now = reminders?.now ?? (() => new Date());
+  let publicKey: string | null = null;
+  let sender: PushSender | null = null;
+  if (reminders?.enabled) {
+    const keys = ensureVapidKeys(db);
+    publicKey = keys.publicKey;
+    sender = reminders.sender ?? createWebPushSender(keys, vapidSubject());
+    if (reminders.schedule !== false) {
+      const scheduler = startReminderScheduler(db, sender, app.log, {
+        now,
+        ...(reminders.intervalMs === undefined ? {} : { intervalMs: reminders.intervalMs }),
+      });
+      app.addHook('onClose', async () => scheduler.stop());
+    }
+  }
+
   registerMemberRoutes(app, db, eventHub, { authMode, publicBaseUrl });
   registerHouseholdRoutes(app, db);
   registerWorkoutRoutes(app, db);
   registerMealRoutes(app, db);
+  registerReminderRoutes(app, db, { publicKey, sender, now });
 
   await registerWebApp(app, options.webDist ?? resolve(process.env.WEB_DIST || './public'));
   return app;

@@ -45,3 +45,11 @@ export const updatedWorkoutRoutines = meter.createCounter('household.workouts.up
 export const completedWorkouts = meter.createCounter('household.workouts.completed', {
   description: 'Number of scheduled workouts completed.',
 });
+
+export const sentReminders = meter.createCounter('household.reminders.sent', {
+  description: 'Number of push reminders accepted by a push service.',
+});
+
+export const failedReminders = meter.createCounter('household.reminders.failed', {
+  description: 'Number of push reminders that were not delivered to a device.',
+});

@@ -184,3 +184,34 @@ export interface PortalSession {
   setupEmail?: string;
   error?: string;
 }
+
+export type ReminderType = 'tasks' | 'chores' | 'workouts' | 'meals';
+
+export interface ReminderRule {
+  type: ReminderType;
+  enabled: boolean;
+  time: string;
+  days: number[];
+}
+
+export interface ReminderSettings {
+  enabled: boolean;
+  pausedUntil: string | null;
+  rules: ReminderRule[];
+}
+
+export interface ReminderDevice {
+  id: string;
+  label: string;
+  endpoint: string;
+  createdAt: string;
+  lastSuccessAt: string | null;
+}
+
+export interface RemindersResponse {
+  pushAvailable: boolean;
+  publicKey: string | null;
+  timeZone: string;
+  settings: ReminderSettings;
+  devices: ReminderDevice[];
+}

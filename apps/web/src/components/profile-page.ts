@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from 'lit';
 import { LightElement } from './light-element.js';
 import { loadError, loadingStatus } from './templates.js';
 import { confirmAction } from './confirm-dialog.js';
+import './reminders-panel.js';
 import { request } from '../api-client.js';
 import type { Profile, WorkoutWeightUnit } from '../portal-models.js';
 import { store, StoreController } from '../portal-store.js';
@@ -29,6 +30,7 @@ export class ProfilePage extends LightElement {
       ${loadError([store.profile])}
       ${loadingStatus([store.profile])}
       ${profile ? this.renderForm(profile) : nothing}
+      ${profile ? html`<reminders-panel></reminders-panel>` : nothing}
       ${profile ? html`<section class="panel account-panel" aria-labelledby="account-heading">
         <div class="panel-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h2 id="account-heading">Sessions</h2></div></div>
         <p class="panel-note">Signed in on a device you no longer use? Sign out everywhere to end every active session for your account, including this one.</p>

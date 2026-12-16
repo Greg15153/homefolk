@@ -265,6 +265,49 @@ CREATE INDEX workout_completions_member_idx
 ALTER TABLE household_members
   ADD COLUMN default_weight_unit text NOT NULL DEFAULT 'lb' CHECK (default_weight_unit IN ('lb', 'kg'));
 `,
+  `
+CREATE TABLE app_settings (
+  key text PRIMARY KEY,
+  value text NOT NULL
+);
+
+CREATE TABLE push_subscriptions (
+  id text PRIMARY KEY,
+  member_id text NOT NULL REFERENCES household_members(id) ON DELETE CASCADE,
+  endpoint text NOT NULL UNIQUE,
+  p256dh text NOT NULL,
+  auth text NOT NULL,
+  label text NOT NULL DEFAULT '',
+  created_at text NOT NULL DEFAULT ${now},
+  last_success_at text
+);
+CREATE INDEX push_subscriptions_member_idx ON push_subscriptions (member_id, created_at DESC);
+
+CREATE TABLE reminder_settings (
+  member_id text PRIMARY KEY REFERENCES household_members(id) ON DELETE CASCADE,
+  enabled integer NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  paused_until text,
+  updated_at text NOT NULL DEFAULT ${now}
+);
+
+CREATE TABLE reminder_rules (
+  member_id text NOT NULL REFERENCES household_members(id) ON DELETE CASCADE,
+  type text NOT NULL CHECK (type IN ('tasks', 'chores', 'workouts', 'meals')),
+  enabled integer NOT NULL CHECK (enabled IN (0, 1)),
+  time_of_day text NOT NULL CHECK (time_of_day GLOB '[0-2][0-9]:[0-5][0-9]'),
+  days_mask integer NOT NULL CHECK (days_mask BETWEEN 1 AND 127),
+  PRIMARY KEY (member_id, type)
+);
+
+CREATE TABLE reminder_log (
+  member_id text NOT NULL REFERENCES household_members(id) ON DELETE CASCADE,
+  type text NOT NULL CHECK (type IN ('tasks', 'chores', 'workouts', 'meals')),
+  local_date text NOT NULL,
+  sent_at text NOT NULL DEFAULT ${now},
+  PRIMARY KEY (member_id, type, local_date)
+);
+CREATE INDEX reminder_log_sent_idx ON reminder_log (sent_at);
+`,
 ];
 
 export const latestSchemaVersion = migrations.length;

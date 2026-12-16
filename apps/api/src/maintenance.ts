@@ -1,4 +1,5 @@
 import { run, nowIso, type Db } from './db.js';
+import { purgeReminderLog } from './reminders.js';
 
 const hour = 60 * 60 * 1000;
 
@@ -20,7 +21,7 @@ export function purgeExpired(db: Db, now = new Date()): number {
   for (const table of expiringTables) {
     removed += run(db, `DELETE FROM ${table} WHERE expires_at <= ?`, cutoff).changes;
   }
-  return removed;
+  return removed + purgeReminderLog(db, now);
 }
 
 /** Purges expired rows now and then hourly. The returned function stops the timer. */
@@ -28,7 +29,7 @@ export function startMaintenance(db: Db, log: MaintenanceLogger, intervalMs = ho
   const purge = (): void => {
     try {
       const removed = purgeExpired(db);
-      if (removed > 0) log.info({ removed }, 'Purged expired authentication rows.');
+      if (removed > 0) log.info({ removed }, 'Purged expired rows.');
     } catch (error) {
       log.error({ err: error }, 'Purging expired rows failed.');
     }

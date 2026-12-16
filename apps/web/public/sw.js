@@ -64,3 +64,49 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(cacheFirstAsset(request));
   }
 });
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = {};
+  }
+  if (typeof payload !== 'object' || payload === null) payload = {};
+  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'homefolk';
+  const options = {
+    body: typeof payload.body === 'string' ? payload.body : '',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    data: { url: typeof payload.url === 'string' ? payload.url : '/#my-day' },
+    renotify: false,
+  };
+  if (typeof payload.tag === 'string' && payload.tag) options.tag = payload.tag;
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+function safeTarget(value) {
+  try {
+    const target = new URL(typeof value === 'string' ? value : '/#my-day', self.location.origin);
+    return target.origin === self.location.origin ? target.href : new URL('/#my-day', self.location.origin).href;
+  } catch {
+    return new URL('/#my-day', self.location.origin).href;
+  }
+}
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = safeTarget(event.notification.data && event.notification.data.url);
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windows) => {
+      const existing = windows.find((client) => new URL(client.url).origin === self.location.origin);
+      if (existing) {
+        const focused = await existing.focus();
+        const navigable = focused || existing;
+        if ('navigate' in navigable) await navigable.navigate(target).catch(() => undefined);
+        return undefined;
+      }
+      return self.clients.openWindow(target);
+    }),
+  );
+});

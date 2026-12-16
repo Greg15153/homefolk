@@ -10,6 +10,7 @@ import type {
   PlanEntry,
   PortalSession,
   Profile,
+  RemindersResponse,
   Scope,
   ShoppingItem,
   ThemePreference,
@@ -75,6 +76,7 @@ class PortalStore extends EventTarget {
   editingGuard: () => boolean = () => false;
 
   readonly profile = new Resource<Profile>('members', () => request('/api/profile'), 'Your profile could not be loaded.');
+  readonly reminders = new Resource<RemindersResponse>('members', () => request('/api/reminders'), 'Reminder settings could not be loaded.');
   readonly members = new Resource<Member[]>('members', () => request('/api/members'), 'Household members could not be loaded.');
   readonly meals = new Resource<Meal[]>('meals', () => request('/api/meals'), 'Recipes could not be loaded.');
   readonly plan = new ResourceFamily<PlanEntry[]>((week) => new Resource<PlanEntry[]>(
@@ -270,7 +272,7 @@ class PortalStore extends EventTarget {
 
   private resources(): Resource<unknown>[] {
     return [
-      this.profile, this.members, this.meals, ...this.plan.all(), ...this.shopping.all(), this.tasks, this.archive,
+      this.profile, this.reminders, this.members, this.meals, ...this.plan.all(), ...this.shopping.all(), this.tasks, this.archive,
       this.chores, this.workouts, this.invitations, this.history, this.workoutHistory,
     ];
   }

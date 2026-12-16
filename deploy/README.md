@@ -27,6 +27,10 @@ Open `PUBLIC_BASE_URL`, choose **Get started**, sign in with Google, then enter 
 - **Your own proxy** (nginx, Traefik, Tailscale Serve, …): forward your domain to `http://127.0.0.1:8080` (`PORTAL_PORT`). Keep WebSocket/SSE buffering off for `/api/events`.
 - **Bundled Caddy**: in `.env` set `COMPOSE_PROFILES=tls` and `PORTAL_DOMAIN=home.example.com`, then `docker compose up -d`. Ports 80/443 must reach this machine. For a LAN-only name without public DNS use `CADDY_TLS=internal` (Caddy's private CA; install its root certificate on your devices).
 
+## Reminders and outbound access
+
+Reminders use Web Push. The container must be able to make outbound HTTPS requests to the browser push services (for example `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com`); nothing needs to be opened inbound beyond your normal HTTPS port. Members turn reminders on from their Profile page. The server generates its push (VAPID) keys on first start and stores them in the database, so they are included in backups. Keep `PUBLIC_BASE_URL` stable: browsers tie subscriptions to the server's keys, not to its address, but notifications open that address.
+
 ## Data and backups
 
 Everything lives in `./data` next to `compose.yaml`: the SQLite database (`household.db`, plus `-wal`/`-shm` while running) and `./data/backups`. The app takes a consistent online backup at start-up and daily at `BACKUP_HOUR_UTC`, keeping `BACKUP_RETENTION_DAYS` days. Copy `./data/backups` to other storage for off-site protection; backups contain all household data.
